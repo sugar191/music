@@ -18,6 +18,7 @@ from django.db.models import (
     IntegerField,
     DecimalField,
     Count,
+    FilteredRelation,
     Min,
 )
 from django.db.models.functions import Coalesce, Lower
@@ -1089,12 +1090,13 @@ def creator_song_list_view(request):
     ).values("score")[:1]
 
     songs = list(
-        Song.objects.filter(**{creator_type: filter_value})
+        # 検索・ランキングの曲数と揃うよう、カバー曲（と未判定の曲）は出さない
+        Song.objects.filter(is_cover=False, **{creator_type: filter_value})
         .annotate(
             user_score=Subquery(user_score_subquery, output_field=IntegerField())
         )
         .select_related("artist", "credit")
-        .order_by("is_cover", "-user_score", Lower("title"))
+        .order_by("-user_score", Lower("title"))
     )
 
     ranked_songs = []
@@ -1556,27 +1558,24 @@ def kana_to_hiragana(s: str) -> str:
     return "".join(result)
 
 
-# 歌手検索の1回あたり表示件数。
-# 全件（邦楽で約1350件）を一度に返すとHTMLが400KB超になり、
+# 検索画面の1回あたり表示件数。
+# 全件（歌手は邦楽で約1350件）を一度に返すとHTMLが400KB超になり、
 # ブラウザ側のパースとDOM構築が重くなるため分割する。
-ARTIST_SEARCH_PAGE_SIZE = 200
+SEARCH_PAGE_SIZE = 200
+
+# 検索画面（歌手 / 作詞 / 作曲 / 年）の種別と、名前列の見出し
+SEARCH_KIND_LABELS = {"artist": "歌手", **CREATOR_TYPE_LABELS}
+
+# 並び替えできる列: sort パラメータの値 → (行のキー, 最初のクリックでの向き)
+SEARCH_SORT_COLUMNS = {
+    "name": ("sort_name", "asc"),
+    "rating": ("rating_count", "desc"),
+    "song": ("song_count", "desc"),
+}
 
 
-def _artist_search_results(request):
-    """検索条件を解決し、絞り込み済みの歌手リストを返す。戻り値: (region_id, prefix, filter_top, artists)"""
-    # region_id
-    if "region_id" not in request.GET:
-        region_id = "1"
-    else:
-        region_id = request.GET.get("region_id") or None
-
-    prefix = request.GET.get("prefix", "")
-    # 入力された接頭辞を ひらがな + 小文字 に正規化
-    prefix_norm = kana_to_hiragana(prefix.lower()) if prefix else ""
-
-    user = request.user
-    filter_top = request.GET.get("top")
-
+def _artist_search_source(user, region_id):
+    """歌手検索の元データ（絞り込み・並び替え前）。曲が無い歌手も含む。"""
     # 曲数と採点数を1本のクエリでまとめて annotate すると
     # (歌手 × 曲 × 評価) の掛け算になった行を DISTINCT で数え直すことになり重い。
     # 曲側・評価側をそれぞれ1回の集計クエリで取り、Python側で突き合わせる。
@@ -1597,76 +1596,192 @@ def _artist_search_results(request):
     if region_id:
         artist_qs = artist_qs.filter(region_id=region_id)
 
-    # テンプレートで使うのは id / name / 2つの件数だけ
-    artists = []
-    for a in artist_qs.values("id", "name"):
-        a["song_count"] = song_counts.get(a["id"], 0)
-        a["rating_count"] = rating_counts.get(a["id"], 0)
-        # アーティスト名を ひらがな + 小文字 に正規化して持たせる
-        a["name_norm"] = kana_to_hiragana(a["name"].lower())
-        artists.append(a)
+    bulk_add_url = reverse("bulk_add_songs")
+    return [
+        {
+            "name": a["name"],
+            "url": reverse("artist_songs", args=[a["id"]]),
+            "count_url": f"{bulk_add_url}?artist_id={a['id']}",
+            "song_count": song_counts.get(a["id"], 0),
+            "rating_count": rating_counts.get(a["id"], 0),
+        }
+        for a in artist_qs.values("id", "name")
+    ]
 
-    # プルダウンの条件（集計をPython側に移したので絞り込みもこちらで行う）
-    if filter_top in ["5", "10", "15", "20"]:
-        n = int(filter_top)
-        artists = [a for a in artists if n - 5 <= a["song_count"] < n]
-    elif filter_top == "0":
-        artists = [a for a in artists if a["song_count"] > a["rating_count"]]
-    elif filter_top == "20~":
-        artists = [
-            a
-            for a in artists
-            if a["song_count"] > a["rating_count"] and a["rating_count"] >= 20
+
+def _creator_search_source(user, region_id, kind):
+    """作詞・作曲・年検索の元データ（絞り込み・並び替え前）。未入力の曲は対象外。"""
+    qs = Song.objects.filter(is_cover=False, **{f"{kind}__isnull": False})
+    if kind != "year":  # 数値カラムは '' と比較できない
+        qs = qs.exclude(**{kind: ""})
+    if region_id:
+        qs = qs.filter(artist__region_id=region_id)
+
+    # 歌手と違い、曲数と採点数を別クエリにして名前で突き合わせてはいけない。
+    # 本番の照合順序（utf8mb4_ja_0900_as_cs）はひらがなとカタカナを同一視するので、
+    # GROUP BY の代表値がクエリごとに変わり、名前がキーだと一致しないことがある。
+    # 評価は1ユーザー1曲1件なので、対象ユーザーに絞って結合すれば行は増えない。
+    counts = (
+        qs.annotate(
+            my_rating=FilteredRelation("ratings", condition=Q(ratings__user=user))
+        )
+        .values(kind)
+        .annotate(song_count=Count("id"), rating_count=Count("my_rating__id"))
+        .order_by()
+    )
+
+    creator_songs_url = reverse("creator_songs")
+    return [
+        {
+            "name": f"{c[kind]}年" if kind == "year" else c[kind],
+            "url": f"{creator_songs_url}?{urlencode({'type': kind, 'name': c[kind]})}",
+            "song_count": c["song_count"],
+            "rating_count": c["rating_count"],
+        }
+        for c in counts
+    ]
+
+
+def _resolve_search_params(request):
+    """検索4画面の共通パラメータ解決。"""
+    if "region_id" not in request.GET:
+        region_id = DEFAULT_REGION_ID
+    else:
+        region_id = request.GET.get("region_id") or None
+
+    sort = request.GET.get("sort")
+    if sort not in SEARCH_SORT_COLUMNS:
+        sort = "name"
+    direction = request.GET.get("dir")
+    if direction not in ("asc", "desc"):
+        direction = SEARCH_SORT_COLUMNS[sort][1]
+
+    return {
+        "region_id": region_id,
+        "q": request.GET.get("q", "").strip(),
+        "top": request.GET.get("top", ""),
+        "sort": sort,
+        "dir": direction,
+    }
+
+
+def _search_results(request, kind, params):
+    """絞り込み・並び替え済みの全行を返す。"""
+    if kind == "artist":
+        rows = _artist_search_source(request.user, params["region_id"])
+    else:
+        rows = _creator_search_source(request.user, params["region_id"], kind)
+
+    # 採点プルダウン
+    top = params["top"]
+    if top in ["5", "10", "15", "20"]:
+        n = int(top)
+        rows = [r for r in rows if n - 5 <= r["song_count"] < n]
+    elif top == "0":
+        rows = [r for r in rows if r["song_count"] > r["rating_count"]]
+    elif top == "20~":
+        rows = [
+            r
+            for r in rows
+            if r["song_count"] > r["rating_count"] and r["rating_count"] >= 20
         ]
 
-    # prefix フィルタ（ひらがな/カタカナ無視）
-    if prefix_norm:
-        artists = [a for a in artists if a["name_norm"].startswith(prefix_norm)]
+    # 名前の部分一致（大文字小文字・ひらがな/カタカナは無視）
+    for r in rows:
+        r["sort_name"] = kana_to_hiragana(r["name"].lower())
+    if params["q"]:
+        q_norm = kana_to_hiragana(params["q"].lower())
+        rows = [r for r in rows if q_norm in r["sort_name"]]
 
-    # ソートも正規化した名前で
-    artists.sort(key=lambda x: x["name_norm"])
+    # 先に名前順にしておく。sort は安定なので、件数が同じ行は名前の昇順に並ぶ。
+    rows.sort(key=lambda r: r["sort_name"])
+    sort_key = SEARCH_SORT_COLUMNS[params["sort"]][0]
+    rows.sort(key=lambda r: r[sort_key], reverse=params["dir"] == "desc")
 
-    return region_id, prefix, filter_top, artists
+    return rows
 
 
-# 歌手検索
+def _search_headers(request, kind, params):
+    """
+    見出し行。クリックすると並び替えるリンクを持たせる。
+    表示は200件ずつなので、並び替えはブラウザ側ではなくサーバー側で全件に対して行う。
+    """
+    labels = {
+        "name": "歌手名" if kind == "artist" else SEARCH_KIND_LABELS[kind],
+        "rating": "採点",
+        "song": "曲数",
+    }
+    headers = []
+    for sort, (_, first_dir) in SEARCH_SORT_COLUMNS.items():
+        active = sort == params["sort"]
+        if active:
+            next_dir = "asc" if params["dir"] == "desc" else "desc"
+        else:
+            next_dir = first_dir
+
+        query = request.GET.copy()
+        query["sort"] = sort
+        query["dir"] = next_dir
+        headers.append(
+            {
+                "label": labels[sort],
+                "url": f"?{query.urlencode()}",
+                "arrow": ("▼" if params["dir"] == "desc" else "▲") if active else "",
+            }
+        )
+    return headers
+
+
+# 歌手・作詞・作曲・年の検索（kind は urls.py で指定）
 @login_required
-def artist_search_view(request):
-    region_id, prefix, filter_top, artists = _artist_search_results(request)
+def search_view(request, kind):
+    params = _resolve_search_params(request)
+    rows = _search_results(request, kind, params)
+    shown = rows[:SEARCH_PAGE_SIZE]
 
-    shown = artists[:ARTIST_SEARCH_PAGE_SIZE]
+    # 種別を切り替えても地域は引き継ぐ。検索文字・採点・並び順はリセットする。
+    region_qs = urlencode({"region_id": params["region_id"] or ""})
 
     return render(
         request,
-        "songs/artist_search.html",
+        "songs/search.html",
         {
-            "artists": shown,
+            **params,
+            "kind_label": SEARCH_KIND_LABELS[kind],
+            "kind_options": [
+                {
+                    "label": label,
+                    "url": f"{reverse(f'{k}_search')}?{region_qs}",
+                    "selected": k == kind,
+                }
+                for k, label in SEARCH_KIND_LABELS.items()
+            ],
+            "headers": _search_headers(request, kind, params),
+            "rows": shown,
+            "rows_url": reverse(f"{kind}_search_rows"),
             "regions": MusicRegion.objects.all(),
-            "region_id": region_id,
-            "prefix": prefix,
-            "top": filter_top,
             "loaded_count": len(shown),
-            "remaining_count": len(artists) - len(shown),
+            "remaining_count": len(rows) - len(shown),
         },
     )
 
 
 @login_required
-def artist_search_rows_view(request):
+def search_rows_view(request, kind):
     """「もっと見る」用。続きの行をHTML断片として返す。"""
-    _, _, _, artists = _artist_search_results(request)
+    rows = _search_results(request, kind, _resolve_search_params(request))
 
     try:
         offset = max(int(request.GET.get("offset", 0)), 0)
     except ValueError:
         offset = 0
 
-    shown = artists[offset : offset + ARTIST_SEARCH_PAGE_SIZE]
+    shown = rows[offset : offset + SEARCH_PAGE_SIZE]
     loaded = offset + len(shown)
 
     html = render_to_string(
-        "songs/partials/_artist_search_rows.html",
-        {"artists": shown},
+        "songs/partials/_search_rows.html",
+        {"rows": shown},
         request=request,
     )
 
@@ -1674,7 +1789,7 @@ def artist_search_rows_view(request):
         {
             "html": html,
             "loaded_count": loaded,
-            "remaining_count": max(len(artists) - loaded, 0),
+            "remaining_count": max(len(rows) - loaded, 0),
         }
     )
 

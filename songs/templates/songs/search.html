@@ -1,12 +1,20 @@
 {% extends 'base.html' %}
 {% load get_item %}
 {% load static %}
-{% block title %}検索{% endblock %}
+{% block title %}{{ kind_label }}検索{% endblock %}
 {% block content %}
-    <!-- ユーザー選択プルダウン -->
+    <!-- 歌手 / 作詞 / 作曲 / 年 で共用。違いは views.search_view 側で吸収する -->
     <div class="top-bar">
-        <form method="get" action="{% url 'artist_search' %}">
-            <input type="text" name="prefix" placeholder="検索" value="{{ prefix }}" style="flex: 1; width:150px;" onchange="this.form.submit()">
+        <select id="kind-select" aria-label="検索の種類" onchange="window.location.href = this.value">
+            {% for k in kind_options %}
+                <option value="{{ k.url }}" {% if k.selected %}selected{% endif %}>{{ k.label }}</option>
+            {% endfor %}
+        </select>
+        <form method="get" class="search-form">
+            {# 検索し直しても並び順を保つ #}
+            <input type="hidden" name="sort" value="{{ sort }}">
+            <input type="hidden" name="dir" value="{{ dir }}">
+            <input type="text" name="q" placeholder="検索" value="{{ q }}" onchange="this.form.submit()">
             <select name="region_id" id="region-select" onchange="this.form.submit()">
                 <option value="" {% if not region_id %}selected{% endif %}>全て</option>
                 {% for r in regions %}
@@ -15,24 +23,24 @@
             </select>
             <select id="top" name="top" onchange="this.form.submit()">
                 <option value="">採点</option>
-                <option value="0"  {% if request.GET.top == '0' %}selected{% endif %}>未採点あり</option>
-                <option value="20~"  {% if request.GET.top == '20~' %}selected{% endif %}>未採点(20~)</option>
-                <option value="5"  {% if request.GET.top == '5' %}selected{% endif %}>1~4曲</option>
-                <option value="10" {% if request.GET.top == '10' %}selected{% endif %}>5~9曲</option>
-                <option value="15" {% if request.GET.top == '15' %}selected{% endif %}>10~14曲</option>
-                <option value="20" {% if request.GET.top == '20' %}selected{% endif %}>15~19曲</option>
+                <option value="0"  {% if top == '0' %}selected{% endif %}>未採点あり</option>
+                <option value="20~"  {% if top == '20~' %}selected{% endif %}>未採点(20~)</option>
+                <option value="5"  {% if top == '5' %}selected{% endif %}>1~4曲</option>
+                <option value="10" {% if top == '10' %}selected{% endif %}>5~9曲</option>
+                <option value="15" {% if top == '15' %}selected{% endif %}>10~14曲</option>
+                <option value="20" {% if top == '20' %}selected{% endif %}>15~19曲</option>
             </select>
         </form>
     </div>
     <div class="table-area">
         <table>
-            <tbody id="artist-rows">
+            <tbody id="search-rows">
                 <tr>
-                    <th>歌手名</th>
-                    <th>採点</th>
-                    <th>曲数</th>
+                    {% for h in headers %}
+                        <th><a href="{{ h.url }}" class="sort-link">{{ h.label }}{{ h.arrow }}</a></th>
+                    {% endfor %}
                 </tr>
-                {% include "songs/partials/_artist_search_rows.html" %}
+                {% include "songs/partials/_search_rows.html" %}
             </tbody>
         </table>
     </div>
@@ -49,6 +57,10 @@
 {% block extra_js %}
 {{ block.super }}
 <style>
+    .search-form { display:flex; flex:1; min-width:0; }
+    .search-form input[type="text"] { width:150px; min-width:0; }
+    .sort-link { color:inherit; text-decoration:none; white-space:nowrap; }
+    .sort-link:hover { text-decoration:underline; }
     .load-more-area { text-align:center; margin:16px 0 32px; }
     .load-more-btn { padding:10px 24px; font-size:1rem; cursor:pointer; border:1px solid #999; border-radius:6px; background:#f5f5f5; }
     .load-more-btn:disabled { opacity:.5; cursor:default; }
@@ -58,20 +70,20 @@
     document.addEventListener("DOMContentLoaded", function () {
         const btn = document.getElementById("loadMoreBtn");
         const status = document.getElementById("loadMoreStatus");
-        const tbody = document.getElementById("artist-rows");
+        const tbody = document.getElementById("search-rows");
         const remaining = document.getElementById("remainingCount");
 
         if (!btn) return;
 
         btn.addEventListener("click", function () {
-            // 地域・採点・検索文字の絞り込みは現在のURLパラメータをそのまま引き継ぐ
+            // 地域・採点・検索文字の絞り込みと並び順は現在のURLパラメータをそのまま引き継ぐ
             const params = new URLSearchParams(window.location.search);
             params.set("offset", btn.dataset.offset);
 
             btn.disabled = true;
             status.hidden = false;
 
-            fetch("{% url 'artist_search_rows' %}?" + params.toString(), {
+            fetch("{{ rows_url }}?" + params.toString(), {
                 headers: { "X-Requested-With": "XMLHttpRequest" },
             })
             .then(response => {
