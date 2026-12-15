@@ -19,6 +19,7 @@ from django.db.models import (
     DecimalField,
     Count,
     FilteredRelation,
+    Max,
     Min,
 )
 from django.db.models.functions import Coalesce, Lower
@@ -1569,9 +1570,24 @@ SEARCH_KIND_LABELS = {"artist": "歌手", **CREATOR_TYPE_LABELS}
 # 並び替えできる列: sort パラメータの値 → (行のキー, 最初のクリックでの向き)
 SEARCH_SORT_COLUMNS = {
     "name": ("sort_name", "asc"),
+    "year": ("year_range", "asc"),  # (最初の年, 最後の年)。年検索には無い列
     "rating": ("rating_count", "desc"),
     "song": ("song_count", "desc"),
 }
+
+
+def _year_range(first, last):
+    """並び替えに使う (最初の年, 最後の年)。年が入った曲が無ければ None。"""
+    return None if first is None else (first, last)
+
+
+def _year_range_label(year_range):
+    """(1999, 2003) → '99~'03、1年だけなら '99、年が無ければ空文字。"""
+    if year_range is None:
+        return ""
+    first, last = year_range
+    label = f"'{first % 100:02d}"
+    return label if first == last else f"{label}~'{last % 100:02d}"
 
 
 def _artist_search_source(user, region_id):
@@ -1579,12 +1595,12 @@ def _artist_search_source(user, region_id):
     # 曲数と採点数を1本のクエリでまとめて annotate すると
     # (歌手 × 曲 × 評価) の掛け算になった行を DISTINCT で数え直すことになり重い。
     # 曲側・評価側をそれぞれ1回の集計クエリで取り、Python側で突き合わせる。
-    song_counts = dict(
-        Song.objects.filter(is_cover=False)
+    song_stats = {
+        artist_id: (count, _year_range(first, last))
+        for artist_id, count, first, last in Song.objects.filter(is_cover=False)
         .values_list("artist_id")
-        .annotate(c=Count("id"))
-        .values_list("artist_id", "c")
-    )
+        .annotate(c=Count("id"), first=Min("year"), last=Max("year"))
+    }
     rating_counts = dict(
         Rating.objects.filter(user=user, song__is_cover=False)
         .values_list("song__artist_id")
@@ -1602,7 +1618,8 @@ def _artist_search_source(user, region_id):
             "name": a["name"],
             "url": reverse("artist_songs", args=[a["id"]]),
             "count_url": f"{bulk_add_url}?artist_id={a['id']}",
-            "song_count": song_counts.get(a["id"], 0),
+            "song_count": song_stats.get(a["id"], (0, None))[0],
+            "year_range": song_stats.get(a["id"], (0, None))[1],
             "rating_count": rating_counts.get(a["id"], 0),
         }
         for a in artist_qs.values("id", "name")
@@ -1626,7 +1643,12 @@ def _creator_search_source(user, region_id, kind):
             my_rating=FilteredRelation("ratings", condition=Q(ratings__user=user))
         )
         .values(kind)
-        .annotate(song_count=Count("id"), rating_count=Count("my_rating__id"))
+        .annotate(
+            song_count=Count("id"),
+            rating_count=Count("my_rating__id"),
+            first_year=Min("year"),
+            last_year=Max("year"),
+        )
         .order_by()
     )
 
@@ -1637,12 +1659,22 @@ def _creator_search_source(user, region_id, kind):
             "url": f"{creator_songs_url}?{urlencode({'type': kind, 'name': c[kind]})}",
             "song_count": c["song_count"],
             "rating_count": c["rating_count"],
+            "year_range": _year_range(c["first_year"], c["last_year"]),
         }
         for c in counts
     ]
 
 
-def _resolve_search_params(request):
+def _search_sort_columns(kind):
+    """その種別で使える列。年検索では「年」列が名前列と同じ内容になるので外す。"""
+    return {
+        sort: column
+        for sort, column in SEARCH_SORT_COLUMNS.items()
+        if not (kind == "year" and sort == "year")
+    }
+
+
+def _resolve_search_params(request, kind):
     """検索4画面の共通パラメータ解決。"""
     if "region_id" not in request.GET:
         region_id = DEFAULT_REGION_ID
@@ -1650,7 +1682,7 @@ def _resolve_search_params(request):
         region_id = request.GET.get("region_id") or None
 
     sort = request.GET.get("sort")
-    if sort not in SEARCH_SORT_COLUMNS:
+    if sort not in _search_sort_columns(kind):
         sort = "name"
     direction = request.GET.get("dir")
     if direction not in ("asc", "desc"):
@@ -1696,9 +1728,20 @@ def _search_results(request, kind, params):
     # 先に名前順にしておく。sort は安定なので、件数が同じ行は名前の昇順に並ぶ。
     rows.sort(key=lambda r: r["sort_name"])
     sort_key = SEARCH_SORT_COLUMNS[params["sort"]][0]
+    # 年が分からない行は、昇順・降順どちらでも末尾に置く。
+    blank = [r for r in rows if r[sort_key] is None]
+    rows = [r for r in rows if r[sort_key] is not None]
     rows.sort(key=lambda r: r[sort_key], reverse=params["dir"] == "desc")
 
-    return rows
+    return rows + blank
+
+
+def _search_page(rows, offset):
+    """1ページぶんを切り出し、表示用の年の範囲を付けて返す。"""
+    shown = rows[offset : offset + SEARCH_PAGE_SIZE]
+    for r in shown:
+        r["year_label"] = _year_range_label(r["year_range"])
+    return shown
 
 
 def _search_headers(request, kind, params):
@@ -1708,11 +1751,12 @@ def _search_headers(request, kind, params):
     """
     labels = {
         "name": "歌手名" if kind == "artist" else SEARCH_KIND_LABELS[kind],
+        "year": "年",
         "rating": "採点",
         "song": "曲数",
     }
     headers = []
-    for sort, (_, first_dir) in SEARCH_SORT_COLUMNS.items():
+    for sort, (_, first_dir) in _search_sort_columns(kind).items():
         active = sort == params["sort"]
         if active:
             next_dir = "asc" if params["dir"] == "desc" else "desc"
@@ -1735,9 +1779,9 @@ def _search_headers(request, kind, params):
 # 歌手・作詞・作曲・年の検索（kind は urls.py で指定）
 @login_required
 def search_view(request, kind):
-    params = _resolve_search_params(request)
+    params = _resolve_search_params(request, kind)
     rows = _search_results(request, kind, params)
-    shown = rows[:SEARCH_PAGE_SIZE]
+    shown = _search_page(rows, 0)
 
     # 種別を切り替えても地域は引き継ぐ。検索文字・採点・並び順はリセットする。
     region_qs = urlencode({"region_id": params["region_id"] or ""})
@@ -1758,6 +1802,7 @@ def search_view(request, kind):
             ],
             "headers": _search_headers(request, kind, params),
             "rows": shown,
+            "show_year": kind != "year",
             "rows_url": reverse(f"{kind}_search_rows"),
             "regions": MusicRegion.objects.all(),
             "loaded_count": len(shown),
@@ -1769,19 +1814,19 @@ def search_view(request, kind):
 @login_required
 def search_rows_view(request, kind):
     """「もっと見る」用。続きの行をHTML断片として返す。"""
-    rows = _search_results(request, kind, _resolve_search_params(request))
+    rows = _search_results(request, kind, _resolve_search_params(request, kind))
 
     try:
         offset = max(int(request.GET.get("offset", 0)), 0)
     except ValueError:
         offset = 0
 
-    shown = rows[offset : offset + SEARCH_PAGE_SIZE]
+    shown = _search_page(rows, offset)
     loaded = offset + len(shown)
 
     html = render_to_string(
         "songs/partials/_search_rows.html",
-        {"rows": shown},
+        {"rows": shown, "show_year": kind != "year"},
         request=request,
     )
 

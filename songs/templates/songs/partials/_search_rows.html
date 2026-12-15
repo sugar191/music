@@ -1,12 +1,14 @@
 {% comment %}
 検索結果の行部分。初回描画と「もっと見る」の追加読み込みで共用する。
 必要なコンテキスト:
-  rows: [{name, url, count_url, song_count, rating_count}, ...]
+  rows: [{name, url, count_url, year_label, song_count, rating_count}, ...]
+  show_year: 「年」列を出すか（年検索では出さない）
   count_url は歌手だけが持つ（曲追加画面へのリンク）。無ければ曲数は文字だけ出す。
 {% endcomment %}
 {% for row in rows %}
     <tr>
         <td><a href="{{ row.url }}">{{ row.name }}</a></td>
+        {% if show_year %}<td class="count-cell">{{ row.year_label }}</td>{% endif %}
         <td class="count-cell">{{ row.rating_count }}</td>
         <td class="count-cell">{% if row.count_url %}<a href="{{ row.count_url }}">{{ row.song_count }}</a>{% else %}{{ row.song_count }}{% endif %}</td>
     </tr>
