@@ -100,7 +100,7 @@ def _resolve_region_and_user(request):
 
     selected_user_id = request.GET.get("user")
     selected_user = (
-        get_object_or_404(User, id=selected_user_id)
+        get_object_or_404(User, id=selected_user_id, is_active=True)
         if selected_user_id
         else request.user
     )
@@ -256,7 +256,7 @@ def _ranking_page_context(kind, rankings, insufficient_songs):
 @login_required
 def ranking_view(request):
     regions = MusicRegion.objects.all()
-    users = User.objects.all().order_by("username")
+    users = User.objects.filter(is_active=True).order_by("username")
 
     region_id, selected_user, top_n, karaoke_mode, ranking_options = (
         _resolve_ranking_params(request)
@@ -285,7 +285,7 @@ def ranking_view(request):
 @login_required
 def artist_list_view(request):
     regions = MusicRegion.objects.all()
-    users = User.objects.all().order_by("username")
+    users = User.objects.filter(is_active=True).order_by("username")
 
     region_id, selected_user = _resolve_region_and_user(request)
     karaoke_mode = _resolve_karaoke_mode(request)
@@ -341,7 +341,7 @@ def creator_list_view(request, creator_type):
         return redirect("artist_list")
 
     regions = MusicRegion.objects.all()
-    users = User.objects.all().order_by("username")
+    users = User.objects.filter(is_active=True).order_by("username")
 
     region_id, selected_user, top_n, karaoke_mode, ranking_options = (
         _resolve_ranking_params(request)
@@ -490,7 +490,7 @@ def creator_grid_view(request, creator_type):
         return redirect("artist_list")
 
     regions = MusicRegion.objects.all()
-    users = User.objects.all().order_by("username")
+    users = User.objects.filter(is_active=True).order_by("username")
 
     region_id, selected_user = _resolve_region_and_user(request)
     karaoke_mode = _resolve_karaoke_mode(request)
@@ -562,7 +562,7 @@ def creator_matrix_view(request, creator_type):
         return redirect("artist_rank_matrix")
 
     regions = MusicRegion.objects.all()
-    users = User.objects.all().order_by("username")
+    users = User.objects.filter(is_active=True).order_by("username")
 
     region_id, selected_user = _resolve_region_and_user(request)
     karaoke_mode = _resolve_karaoke_mode(request)
@@ -734,7 +734,7 @@ def add_artist_credit_view(request):
 @login_required
 def artist_rank_matrix_view(request):
     regions = MusicRegion.objects.all()
-    users = User.objects.all().order_by("username")
+    users = User.objects.filter(is_active=True).order_by("username")
 
     region_id, selected_user = _resolve_region_and_user(request)
     karaoke_mode = _resolve_karaoke_mode(request)
@@ -847,7 +847,7 @@ def _song_ranking_slice(selected_user, region_id, karaoke_mode, offset, limit):
 @login_required
 def song_ranking_view(request):
     regions = MusicRegion.objects.all()
-    users = User.objects.all().order_by("username")
+    users = User.objects.filter(is_active=True).order_by("username")
 
     region_id, selected_user, karaoke_mode = _resolve_song_ranking_params(request)
 
@@ -959,10 +959,10 @@ def artist_song_list_view(request, artist_id):
     artist = get_object_or_404(Artist, pk=artist_id)
 
     # ユーザー選択（未指定ならログインユーザー）
-    users = User.objects.all().order_by("username")
+    users = User.objects.filter(is_active=True).order_by("username")
     selected_user_id = request.GET.get("user")
     selected_user = (
-        get_object_or_404(User, id=selected_user_id)
+        get_object_or_404(User, id=selected_user_id, is_active=True)
         if selected_user_id
         else request.user
     )
@@ -1073,10 +1073,10 @@ def creator_song_list_view(request):
         filter_value = creator_name
 
     # ユーザー選択（未指定ならログインユーザー）
-    users = User.objects.all().order_by("username")
+    users = User.objects.filter(is_active=True).order_by("username")
     selected_user_id = request.GET.get("user")
     selected_user = (
-        get_object_or_404(User, id=selected_user_id)
+        get_object_or_404(User, id=selected_user_id, is_active=True)
         if selected_user_id
         else request.user
     )
@@ -1681,11 +1681,11 @@ def artist_search_rows_view(request):
 
 @login_required
 def artist_year_heatmap_view(request):
-    users = User.objects.all().order_by("username")
+    users = User.objects.filter(is_active=True).order_by("username")
 
     selected_user_id = request.GET.get("user")
     selected_user = (
-        get_object_or_404(User, id=selected_user_id)
+        get_object_or_404(User, id=selected_user_id, is_active=True)
         if selected_user_id
         else request.user
     )
