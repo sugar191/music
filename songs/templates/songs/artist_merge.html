@@ -1,0 +1,163 @@
+{% extends "base.html" %}
+{% block title %}歌手の統合{% endblock %}
+{% block content %}
+
+<form method="get" class="top-bar" style="position:static; gap:8px; align-items:center; flex-wrap:wrap;">
+  <label>誤り <input type="search" name="wrong" list="artist-options" value="{{ wrong_value }}" placeholder="消す歌手" required autocomplete="off"></label>
+  <span>→</span>
+  <label>正式 <input type="search" name="target" list="artist-options" value="{{ target_value }}" placeholder="残す歌手" required autocomplete="off"></label>
+  <button type="submit">確認</button>
+  <datalist id="artist-options">
+    {% for label in artist_labels %}<option value="{{ label }}"></option>{% endfor %}
+  </datalist>
+</form>
+
+<div class="table-area merge-area">
+  {% for m in messages %}
+    <p style="color:{% if m.tags == 'error' %}red{% else %}green{% endif %}">{{ m }}</p>
+  {% endfor %}
+  {% if done_artist %}
+    <p><a href="{% url 'artist_songs' done_artist.id %}">{{ done_artist.name }} の曲一覧を開く</a></p>
+  {% endif %}
+
+  {% if plan %}
+  <form method="post" id="merge-form">
+    {% csrf_token %}
+    <input type="hidden" name="wrong_id" value="{{ plan.wrong.id }}">
+    <input type="hidden" name="target_id" value="{{ plan.target.id }}">
+    <input type="hidden" name="signature" value="{{ plan.signature }}">
+
+    <p>
+      <b>{{ plan.wrong.name }}</b>（{{ plan.wrong.region.name|default:"地域なし" }}）を
+      <b>{{ plan.target.name }}</b>（{{ plan.target.region.name|default:"地域なし" }}）に統合し、
+      <b>{{ plan.wrong.name }}</b> を削除します。
+      <a href="?wrong={{ target_value|urlencode }}&target={{ wrong_value|urlencode }}">逆にする</a>
+    </p>
+    {% if plan.wrong.region_id != plan.target.region_id %}
+      <p style="color:darkorange">地域が違います。曲は正式側の地域に入ります。</p>
+    {% endif %}
+
+    <h3>同じ曲（{{ plan.pairs|length }}曲）</h3>
+    {% if plan.pairs %}
+      {% if plan.choice_count %}
+        <p>
+          点数が違う{{ plan.choice_count }}か所は、残す方を選んでください。
+          <button type="button" data-pick="target">すべて正式側</button>
+          <button type="button" data-pick="wrong">すべて誤り側</button>
+          <button type="button" data-pick="newer">すべて新しい方</button>
+        </p>
+      {% endif %}
+      <table class="merge-table">
+        <thead>
+          <tr><th>曲名</th><th>ユーザー</th><th>項目</th><th>正式側</th><th>誤り側</th></tr>
+        </thead>
+        {% for p in plan.pairs %}
+          <tbody class="pair">
+            <tr class="song-row">
+              <td colspan="5">
+                <b>{{ p.target.title }}</b>
+                {% if not p.exact %}
+                  ／ 誤り側の表記：<b>{{ p.wrong.title }}</b>
+                  <label><input type="checkbox" class="same-check" name="{{ p.same_key }}" value="1" checked> 同じ曲として統合する</label>
+                {% endif %}
+                {% for d in p.dropped %}
+                  <br><small>{{ d.label }}は正式側の「{{ d.target }}」を残します（誤り側：{{ d.wrong }}）</small>
+                {% endfor %}
+                {% if not p.ratings %}<br><small>誤り側に採点はありません。</small>{% endif %}
+              </td>
+            </tr>
+            {% for r in p.ratings %}
+              {% for f in r.fields %}
+                <tr data-newer="{{ r.newer }}">
+                  <td></td>
+                  <td>{% if forloop.first %}{{ r.user.username }}{% endif %}</td>
+                  <td>{{ f.label }}</td>
+                  <td class="{% if not f.needs_choice and f.auto == 'target' and f.target is not None %}kept{% endif %}">
+                    {% if f.needs_choice %}
+                      <label><input type="radio" name="{{ f.key }}" value="target" required> {{ f.target }}</label>
+                    {% else %}{{ f.target|default_if_none:"－" }}{% endif %}
+                    {% if f.target is not None %}<small>{{ r.target.updated_at|date:"Y/m/d H:i" }}</small>{% endif %}
+                  </td>
+                  <td class="{% if not f.needs_choice and f.auto == 'wrong' %}kept{% endif %}">
+                    {% if f.needs_choice %}
+                      <label><input type="radio" name="{{ f.key }}" value="wrong" required> {{ f.wrong }}</label>
+                    {% else %}{{ f.wrong|default_if_none:"－" }}{% endif %}
+                    {% if f.wrong is not None %}<small>{{ r.wrong.updated_at|date:"Y/m/d H:i" }}</small>{% endif %}
+                  </td>
+                </tr>
+              {% endfor %}
+            {% endfor %}
+          </tbody>
+        {% endfor %}
+      </table>
+      <p><small>選択の要らない項目は、緑の方が残ります。日時はその採点の最終更新です（好み度とカラオケで共通）。</small></p>
+    {% else %}
+      <p>ありません。</p>
+    {% endif %}
+
+    <h3>そのまま移す曲（{{ plan.moves|length }}曲）</h3>
+    <p>{% for s in plan.moves %}{{ s.title }}{% if not forloop.last %}、{% endif %}{% empty %}ありません。{% endfor %}</p>
+
+    {% if plan.prefs %}
+      <h3>年表の好き度（{{ plan.prefs|length }}件）</h3>
+      <p>正式側に無い年は移します。</p>
+      {% for c in plan.pref_conflicts %}
+        <p><small>{{ c.wrong.user.username }} {{ c.wrong.year }}年は正式側の {{ c.target.score }} を残します（誤り側：{{ c.wrong.score }}）</small></p>
+      {% endfor %}
+    {% endif %}
+
+    <h3>再発防止</h3>
+    <p>
+      <label><input type="checkbox" name="add_alias" value="1" checked> 「{{ plan.wrong.name }}」を別表記として残す</label>
+      <select name="alias_kind">
+        {% for value, label in alias_kinds %}<option value="{{ value }}" {% if value == "other" %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    </p>
+
+    <div class="bottom-bar"><button type="submit">統合する</button></div>
+  </form>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block extra_js %}
+  {{ block.super }}
+  <script>
+    (function () {
+      const form = document.getElementById("merge-form");
+      if (!form) return;
+
+      form.querySelectorAll("[data-pick]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          form.querySelectorAll("tr[data-newer]").forEach((tr) => {
+            const side = btn.dataset.pick === "newer" ? tr.dataset.newer : btn.dataset.pick;
+            const radio = tr.querySelector(`input[type=radio][value="${side}"]`);
+            if (radio && !radio.disabled) radio.checked = true;
+          });
+        });
+      });
+
+      // 「同じ曲」を外したら別の曲として移すだけなので、採点の選択は要らなくなる
+      form.querySelectorAll(".same-check").forEach((check) => {
+        function sync() {
+          const body = check.closest("tbody");
+          body.classList.toggle("separate", !check.checked);
+          body.querySelectorAll("input[type=radio]").forEach((r) => { r.disabled = !check.checked; });
+        }
+        check.addEventListener("change", sync);
+        sync();
+      });
+
+      form.addEventListener("submit", (e) => {
+        if (!confirm("統合します。元に戻せません。よろしいですか？")) e.preventDefault();
+      });
+    })();
+  </script>
+  <style>
+    .merge-area { margin-top: .5rem; padding-bottom: 4rem; }
+    .merge-table .song-row td { background: #f3f3f3; text-align: left; }
+    .merge-table td.kept { background: #e3f5e3; }
+    .merge-table small { color: #666; margin-left: 4px; white-space: nowrap; }
+    .merge-table tbody.separate tr:not(.song-row) { opacity: .35; }
+  </style>
+{% endblock %}

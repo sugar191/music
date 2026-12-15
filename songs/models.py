@@ -99,6 +99,24 @@ class Artist(models.Model):
         )
         return credit
 
+    def credit_for_input(self, name):
+        """
+        歌手名として入力された文字列に対応する名義を返す（主名義以外は作らない）。
+
+        「桑田佳祐」のような登録済みの別名義ならその名義、別表記なら主名義。
+        resolve_credit と違い、別表記の文字列から名義行を作ってしまわない。
+        """
+        primary = self.ensure_primary_credit()
+        name = (name or "").strip()
+        if not name or name == self.name:
+            return primary
+        return (
+            self.credits.filter(
+                models.Q(name=name) | models.Q(format_name=normalize(name))
+            ).first()
+            or primary
+        )
+
     def add_alias(self, name, kind=None):
         """
         別表記を1件登録する（既にあれば既存を返す）。

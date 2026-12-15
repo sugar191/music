@@ -38,9 +38,16 @@ from .models import (
     MusicRegion,
     ArtistYearPreference,
     UserProfile,
+    find_artist_by_any_name,
     parse_top_ns,
     format_top_ns,
     top_ns_for,
+)
+from .artist_merge import (
+    ALIAS_KIND_CHOICES,
+    MergeError,
+    build_plan,
+    merge_artists,
 )
 from .utils import normalize
 from .services import (
@@ -1298,21 +1305,29 @@ def _parse_year(raw):
 def _get_or_create_artist(name, region):
     """
     歌手を name+region で取得 or 作成する（曲追加画面の単一・複数モード共通）。
+    (Artist, 曲に付ける ArtistCredit) を返す。
+
+    同名の歌手が無ければ、名義・別表記も含めて探す。誤った表記や別名義で
+    入力されたときに、別の歌手を新しく作ってしまわないため。
 
     Artist.format_name（正規化名）と主名義の ArtistCredit を必ず用意する。
     素の get_or_create だと format_name が NULL のままになり、
     api_views 側の正規化名での突き合わせに引っかからない歌手ができてしまう。
     """
-    artist, created = Artist.objects.get_or_create(
-        name=name,
-        region=region,
-        defaults={"format_name": normalize(name)},
-    )
+    artist = Artist.objects.filter(
+        name=name, region=region
+    ).first() or find_artist_by_any_name(name, region=region)
+    if artist is None:
+        artist, _created = Artist.objects.get_or_create(
+            name=name,
+            region=region,
+            defaults={"format_name": normalize(name)},
+        )
     if not artist.format_name:
-        artist.format_name = normalize(name)
+        artist.format_name = normalize(artist.name)
         artist.save(update_fields=["format_name"])
-    artist.ensure_primary_credit()
-    return artist, created
+
+    return artist, artist.credit_for_input(name)
 
 
 def _upsert_song(artist, title, *, is_cover, lyricist, composer, year, credit=None):
@@ -1458,6 +1473,7 @@ def bulk_add_view(request):
             region_id = request.POST.get("region_id")
             artist_id = request.POST.get("artist_id")
             new_artist_name = request.POST.get("new_artist_name", "").strip()
+            credit = None  # None なら主名義
 
             if artist_id:
                 try:
@@ -1474,7 +1490,7 @@ def bulk_add_view(request):
                 except MusicRegion.DoesNotExist:
                     return render_form("選択された地域が存在しません。")
                 # Artist の一意制約は (name, region) なので、検索条件にも region を含める
-                artist, _ = _get_or_create_artist(new_artist_name, region)
+                artist, credit = _get_or_create_artist(new_artist_name, region)
             else:
                 return render_form("歌手を選択するか新規入力してください。")
 
@@ -1492,6 +1508,7 @@ def bulk_add_view(request):
                     lyricist=request.POST.get(f"song_lyricist_{i}", "").strip(),
                     composer=request.POST.get(f"song_composer_{i}", "").strip(),
                     year=_parse_year(request.POST.get(f"song_year_{i}")),
+                    credit=credit,
                 )
                 _save_bulk_score(user, song, request.POST.get(f"song_score_{i}"))
 
@@ -1512,6 +1529,7 @@ def bulk_add_view(request):
 
                 # 行ごとに歌手決定
                 artist = None
+                credit = None  # None なら主名義
                 if artist_id_i:
                     try:
                         artist = Artist.objects.get(id=artist_id_i)
@@ -1525,7 +1543,7 @@ def bulk_add_view(request):
                     except MusicRegion.DoesNotExist:
                         continue
                     # Artist の一意制約は (name, region) なので region も検索条件に含める
-                    artist, _ = _get_or_create_artist(new_artist_name_i, region)
+                    artist, credit = _get_or_create_artist(new_artist_name_i, region)
                 else:
                     continue
 
@@ -1536,6 +1554,7 @@ def bulk_add_view(request):
                     lyricist=request.POST.get(f"song_lyricist_{i}", "").strip(),
                     composer=request.POST.get(f"song_composer_{i}", "").strip(),
                     year=_parse_year(request.POST.get(f"song_year_{i}")),
+                    credit=credit,
                 )
                 _save_bulk_score(user, song, request.POST.get(f"song_score_{i}"))
 
@@ -2766,4 +2785,105 @@ def missing_credits_delete_view(request):
             "deleted_ratings": per_model.get("songs.Rating", 0),
             "artist_deleted": bool(artist_deleted),
         }
+    )
+
+
+def _artist_label(artist):
+    """歌手統合画面の入力候補。同名の歌手を区別できるよう地域とIDを付ける。"""
+    region = artist.region.name if artist.region else "地域なし"
+    return f"{artist.name}（{region}） #{artist.id}"
+
+
+def _find_merge_artist(value):
+    """入力欄の値から Artist を探す。候補から選んだ値（末尾が #ID）か、歌手名そのもの。"""
+    value = (value or "").strip()
+    qs = Artist.objects.select_related("region")
+    m = re.search(r"#([0-9]{1,18})$", value)
+    if m:
+        artist = qs.filter(pk=int(m.group(1))).first()
+        if artist:
+            return artist
+    found = list(qs.filter(name=value)[:2])
+    if len(found) > 1:
+        raise MergeError(f"「{value}」は複数の地域にあります。候補から選んでください。")
+    if not found:
+        raise MergeError(f"歌手「{value}」が見つかりません。候補から選んでください。")
+    return found[0]
+
+
+@login_required
+@user_passes_test(_is_superuser)
+def artist_merge_view(request):
+    """
+    誤った表記で登録した歌手を、正式な歌手に統合する。
+    GET で確認画面（更新しない）、POST で実行。処理の中身は artist_merge.py。
+    """
+    wrong_value = request.GET.get("wrong", "")
+    target_value = request.GET.get("target", "")
+
+    if request.method == "POST":
+        try:
+            wrong_id = int(request.POST.get("wrong_id", ""))
+            target_id = int(request.POST.get("target_id", ""))
+        except ValueError:
+            return redirect("artist_merge")
+        wrong = Artist.objects.filter(pk=wrong_id).first()
+
+        alias_kind = None
+        if request.POST.get("add_alias"):
+            alias_kind = request.POST.get("alias_kind")
+            if alias_kind not in dict(ALIAS_KIND_CHOICES):
+                alias_kind = "other"
+        try:
+            result = merge_artists(
+                wrong_id,
+                target_id,
+                signature=request.POST.get("signature", ""),
+                choices=request.POST,
+                alias_kind=alias_kind,
+            )
+        except MergeError as e:
+            messages.error(request, str(e))
+        except IntegrityError:
+            messages.error(
+                request, "重複するデータがあり統合できませんでした。何も変更していません。"
+            )
+        else:
+            messages.success(
+                request,
+                f"「{wrong.name}」を「{result['target'].name}」に統合しました"
+                f"（移動{result['moved']}曲、重複{result['merged']}曲）。",
+            )
+            return redirect(f"{reverse('artist_merge')}?done={target_id}")
+        # 失敗したら、最新の内容で確認画面を出し直す
+        params = urlencode({"wrong": f"#{wrong_id}", "target": f"#{target_id}"})
+        return redirect(f"{reverse('artist_merge')}?{params}")
+
+    plan = None
+    if wrong_value and target_value:
+        try:
+            wrong = _find_merge_artist(wrong_value)
+            target = _find_merge_artist(target_value)
+            wrong_value, target_value = _artist_label(wrong), _artist_label(target)
+            plan = build_plan(wrong, target)
+        except MergeError as e:
+            messages.error(request, str(e))
+
+    done = request.GET.get("done", "")
+    return render(
+        request,
+        "songs/artist_merge.html",
+        {
+            "plan": plan,
+            "wrong_value": wrong_value,
+            "target_value": target_value,
+            "artist_labels": [
+                _artist_label(a)
+                for a in Artist.objects.select_related("region").order_by("name")
+            ],
+            "alias_kinds": ALIAS_KIND_CHOICES,
+            "done_artist": (
+                Artist.objects.filter(pk=done).first() if done.isdecimal() else None
+            ),
+        },
     )

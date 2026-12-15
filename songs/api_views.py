@@ -324,12 +324,11 @@ def create_song_with_artist(request):
     # 名義を決める。
     # credit_name 未指定なら主名義。artist_name 自体が別名義だった場合
     # （「桑田佳祐」で登録しに来た場合）は、それをそのまま名義として扱う。
+    # 別表記（ArtistAlias）で来た場合は主名義にする。
     if credit_name:
         credit = artist.resolve_credit(credit_name)
-    elif artist.name != artist_name:
-        credit = artist.resolve_credit(artist_name)
     else:
-        credit = artist.ensure_primary_credit()
+        credit = artist.credit_for_input(artist_name)
 
     # Song の重複チェック（title+artist）
     fmt_title = normalize(title)
