@@ -1097,7 +1097,8 @@ def creator_song_list_view(request):
             user_score=Subquery(user_score_subquery, output_field=IntegerField())
         )
         .select_related("artist", "credit")
-        .order_by("-user_score", Lower("title"))
+        # 複数の歌手が混ざる画面なので、同点は歌手名 → 曲名の順に並べる
+        .order_by("-user_score", Lower("artist__name"), Lower("title"))
     )
 
     ranked_songs = []
