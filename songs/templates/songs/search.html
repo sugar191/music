@@ -23,12 +23,10 @@
             </select>
             <select id="top" name="top" onchange="this.form.submit()">
                 <option value="">採点</option>
-                <option value="0"  {% if top == '0' %}selected{% endif %}>未採点あり</option>
-                <option value="20~"  {% if top == '20~' %}selected{% endif %}>未採点(20~)</option>
-                <option value="5"  {% if top == '5' %}selected{% endif %}>1~4曲</option>
-                <option value="10" {% if top == '10' %}selected{% endif %}>5~9曲</option>
-                <option value="15" {% if top == '15' %}selected{% endif %}>10~14曲</option>
-                <option value="20" {% if top == '20' %}selected{% endif %}>15~19曲</option>
+                {# 選択肢はユーザーの表示設定（TOPいくつ）から作る #}
+                {% for f in top_filters %}
+                    <option value="{{ f.value }}" {% if top == f.value %}selected{% endif %}>{{ f.label }}</option>
+                {% endfor %}
             </select>
         </form>
     </div>

@@ -1692,6 +1692,49 @@ def _search_sort_columns(kind):
     }
 
 
+def _search_top_filters(top_ns):
+    """
+    「採点」プルダウンの選択肢を、ユーザーの表示設定（TOPいくつ）から作る。
+    top_ns は昇順（parse_top_ns が保証）。例: (5, 10, 20) →
+      未採点あり / 未採点(5~) / 未採点(10~) / 未採点(20~) / 1~4曲 / 5~9曲 / 10~19曲
+
+    未採点(n~) は「n曲以上採点済みで、まだ未採点の曲が残っている」。
+    value は、未採点(n~) なら "n~"、曲数の範囲なら上限側の TOP（"10" なら 5~9曲）。
+    match は行を残すかどうかの判定。
+    """
+    filters = [
+        {
+            "value": "0",
+            "label": "未採点あり",
+            "match": lambda r: r["song_count"] > r["rating_count"],
+        },
+    ]
+
+    # ループ内の lambda は変数を既定引数で固定する（遅延評価で最後の値になるのを防ぐ）
+    for n in top_ns:
+        filters.append(
+            {
+                "value": f"{n}~",
+                "label": f"未採点({n}~)",
+                "match": lambda r, n=n: r["song_count"] > r["rating_count"] >= n,
+            }
+        )
+
+    low = 1
+    for n in top_ns:
+        # TOP1 の手前（1~0曲）は範囲が無いので出さない
+        if low < n:
+            filters.append(
+                {
+                    "value": str(n),
+                    "label": f"{low}曲" if low == n - 1 else f"{low}~{n - 1}曲",
+                    "match": lambda r, low=low, n=n: low <= r["song_count"] < n,
+                }
+            )
+        low = n
+    return filters
+
+
 def _resolve_search_params(request, kind):
     """検索4画面の共通パラメータ解決。"""
     if "region_id" not in request.GET:
@@ -1706,10 +1749,17 @@ def _resolve_search_params(request, kind):
     if direction not in ("asc", "desc"):
         direction = SEARCH_SORT_COLUMNS[sort][1]
 
+    # 設定から消された値がURLに残っていたら「絞り込みなし」に落とす
+    top_filters = _search_top_filters(top_ns_for(request.user))
+    top = request.GET.get("top", "")
+    if top not in [f["value"] for f in top_filters]:
+        top = ""
+
     return {
         "region_id": region_id,
         "q": request.GET.get("q", "").strip(),
-        "top": request.GET.get("top", ""),
+        "top": top,
+        "top_filters": top_filters,
         "sort": sort,
         "dir": direction,
     }
@@ -1723,18 +1773,9 @@ def _search_results(request, kind, params):
         rows = _creator_search_source(request.user, params["region_id"], kind)
 
     # 採点プルダウン
-    top = params["top"]
-    if top in ["5", "10", "15", "20"]:
-        n = int(top)
-        rows = [r for r in rows if n - 5 <= r["song_count"] < n]
-    elif top == "0":
-        rows = [r for r in rows if r["song_count"] > r["rating_count"]]
-    elif top == "20~":
-        rows = [
-            r
-            for r in rows
-            if r["song_count"] > r["rating_count"] and r["rating_count"] >= 20
-        ]
+    for f in params["top_filters"]:
+        if f["value"] == params["top"]:
+            rows = [r for r in rows if f["match"](r)]
 
     # 名前の部分一致（大文字小文字・ひらがな/カタカナは無視）
     for r in rows:
