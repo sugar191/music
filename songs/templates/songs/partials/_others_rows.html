@@ -4,6 +4,7 @@
   insufficient_songs: 曲リスト
   is_own_page
   karaoke_mode: 集計がカラオケ点数か（編集先エンドポイントの切替に使う）
+  region_id: 作詞・作曲・年のリンク先に引き継ぐ地域
 {% endcomment %}
 {% load format_filters %}
 {% for song in insufficient_songs %}
@@ -19,17 +20,17 @@
     </td>
     <td class="pc-cell">
         {% if song.lyricist %}
-            <a href="{% url 'creator_songs' %}?type=lyricist&name={{ song.lyricist|urlencode }}">{{ song.lyricist }}</a>
+            <a href="{% url 'creator_songs' %}?type=lyricist&name={{ song.lyricist|urlencode }}&amp;region_id={{ region_id|default_if_none:'' }}">{{ song.lyricist }}</a>
         {% endif %}
     </td>
     <td class="pc-cell">
         {% if song.composer %}
-            <a href="{% url 'creator_songs' %}?type=composer&name={{ song.composer|urlencode }}">{{ song.composer }}</a>
+            <a href="{% url 'creator_songs' %}?type=composer&name={{ song.composer|urlencode }}&amp;region_id={{ region_id|default_if_none:'' }}">{{ song.composer }}</a>
         {% endif %}
     </td>
     <td class="pc-cell year-cell">
         {% if song.year %}
-            <a href="{% url 'creator_songs' %}?type=year&name={{ song.year }}">{{ song.year|year_with_suffix }}</a>
+            <a href="{% url 'creator_songs' %}?type=year&name={{ song.year }}&amp;region_id={{ region_id|default_if_none:'' }}">{{ song.year|year_with_suffix }}</a>
         {% endif %}
     </td>
     <td class="mobile-cell">

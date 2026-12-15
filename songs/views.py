@@ -209,7 +209,9 @@ def _ranking_dataset(kind, user_id, top_n, region_id, karaoke_mode=False):
         rankings = []
         for key, songs in sorted_parents:
             creator_rank, creator_name, total_score = key
-            qs = urlencode({"type": kind, "name": creator_name})
+            qs = urlencode(
+                {"type": kind, "name": creator_name, "region_id": region_id or ""}
+            )
             rankings.append(
                 {
                     "parent_rank": creator_rank,
@@ -450,6 +452,7 @@ def ranking_more_view(request):
     if parents:
         card_context = {
             "rankings": parents,
+            "region_id": region_id,
             "is_own_page": is_own_page,
             "karaoke_mode": karaoke_mode,
         }
@@ -464,6 +467,7 @@ def ranking_more_view(request):
             "songs/partials/_others_rows.html",
             {
                 "insufficient_songs": others,
+                "region_id": region_id,
                 "is_own_page": is_own_page,
                 "karaoke_mode": karaoke_mode,
             },
@@ -514,7 +518,13 @@ def creator_grid_view(request, creator_type):
         )
         items = []
         for r in ranked:
-            qs = urlencode({"type": creator_type, "name": r["creator"]})
+            qs = urlencode(
+                {
+                    "type": creator_type,
+                    "name": r["creator"],
+                    "region_id": region_id or "",
+                }
+            )
             items.append(
                 {
                     "display_name": r["creator"],
@@ -581,7 +591,9 @@ def creator_matrix_view(request, creator_type):
             # どの top_n の条件も満たさないクリエイターは従来どおり表示しない
             continue
         creator = r["creator"]
-        qs = urlencode({"type": creator_type, "name": creator})
+        qs = urlencode(
+            {"type": creator_type, "name": creator, "region_id": region_id or ""}
+        )
         row = {
             "display_name": creator,
             "display_link": f"{creator_songs_url}?{qs}",
@@ -896,6 +908,7 @@ def song_ranking_rows_view(request):
         "songs/partials/_song_ranking_rows.html",
         {
             "songs": songs,
+            "region_id": region_id,
             "is_own_page": selected_user == request.user,
             "karaoke_mode": karaoke_mode,
         },
@@ -1042,6 +1055,8 @@ def artist_song_list_view(request, artist_id):
         "songs/artist_song_list.html",
         {
             "artist": artist,
+            # 作詞・作曲・年のリンク先を、この歌手の地域で開くため
+            "region_id": artist.region_id,
             "songs": ranked_songs,
             "all_users": users,
             "selected_user": selected_user,
@@ -1074,14 +1089,9 @@ def creator_song_list_view(request):
     else:
         filter_value = creator_name
 
-    # ユーザー選択（未指定ならログインユーザー）
+    regions = MusicRegion.objects.all()
     users = User.objects.filter(is_active=True).order_by("username")
-    selected_user_id = request.GET.get("user")
-    selected_user = (
-        get_object_or_404(User, id=selected_user_id, is_active=True)
-        if selected_user_id
-        else request.user
-    )
+    region_id, selected_user = _resolve_region_and_user(request)
     is_own_page = selected_user == request.user
 
     # selected_user の点数を取る
@@ -1090,10 +1100,13 @@ def creator_song_list_view(request):
         song=OuterRef("pk"),
     ).values("score")[:1]
 
+    # 検索・ランキングの曲数と揃うよう、カバー曲（と未判定の曲）は出さない
+    song_qs = Song.objects.filter(is_cover=False, **{creator_type: filter_value})
+    if region_id:
+        song_qs = song_qs.filter(artist__region_id=region_id)
+
     songs = list(
-        # 検索・ランキングの曲数と揃うよう、カバー曲（と未判定の曲）は出さない
-        Song.objects.filter(is_cover=False, **{creator_type: filter_value})
-        .annotate(
+        song_qs.annotate(
             user_score=Subquery(user_score_subquery, output_field=IntegerField())
         )
         .select_related("artist", "credit")
@@ -1142,6 +1155,8 @@ def creator_song_list_view(request):
             "creator_type": creator_type,
             "creator_name": creator_name,
             "creator_label": creator_label,
+            "regions": regions,
+            "region_id": region_id,
             "songs": ranked_songs,
             "all_users": users,
             "selected_user": selected_user,
@@ -1654,10 +1669,12 @@ def _creator_search_source(user, region_id, kind):
     )
 
     creator_songs_url = reverse("creator_songs")
+    region_param = region_id or ""
     return [
         {
             "name": f"{c[kind]}年" if kind == "year" else c[kind],
-            "url": f"{creator_songs_url}?{urlencode({'type': kind, 'name': c[kind]})}",
+            "url": f"{creator_songs_url}?"
+            + urlencode({"type": kind, "name": c[kind], "region_id": region_param}),
             "song_count": c["song_count"],
             "rating_count": c["rating_count"],
             "year_range": _year_range(c["first_year"], c["last_year"]),

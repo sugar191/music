@@ -106,21 +106,21 @@
                 </td>
                 <td class="credit-cell pc-cell" data-song-id="{{ song.song_id }}" data-field="lyricist">
                     {% if song.lyricist %}
-                        <a href="{% url 'creator_songs' %}?type=lyricist&name={{ song.lyricist|urlencode }}">{{ song.lyricist }}</a>
+                        <a href="{% url 'creator_songs' %}?type=lyricist&name={{ song.lyricist|urlencode }}&amp;region_id={{ region_id|default_if_none:'' }}">{{ song.lyricist }}</a>
                     {% else %}
                         <input type="text" class="credit-input" data-song-id="{{ song.song_id }}" data-field="lyricist" list="lyricist-suggestions" value="" placeholder="作詞">
                     {% endif %}
                 </td>
                 <td class="credit-cell pc-cell" data-song-id="{{ song.song_id }}" data-field="composer">
                     {% if song.composer %}
-                        <a href="{% url 'creator_songs' %}?type=composer&name={{ song.composer|urlencode }}">{{ song.composer }}</a>
+                        <a href="{% url 'creator_songs' %}?type=composer&name={{ song.composer|urlencode }}&amp;region_id={{ region_id|default_if_none:'' }}">{{ song.composer }}</a>
                     {% else %}
                         <input type="text" class="credit-input" data-song-id="{{ song.song_id }}" data-field="composer" list="composer-suggestions" value="" placeholder="作曲">
                     {% endif %}
                 </td>
                 <td class="credit-cell pc-cell year-cell" data-song-id="{{ song.song_id }}" data-field="year">
                     {% if song.year %}
-                        <a href="{% url 'creator_songs' %}?type=year&name={{ song.year }}">{{ song.year|year_with_suffix }}</a>
+                        <a href="{% url 'creator_songs' %}?type=year&name={{ song.year }}&amp;region_id={{ region_id|default_if_none:'' }}">{{ song.year|year_with_suffix }}</a>
                     {% else %}
                         <input type="number" class="credit-input year-input" data-song-id="{{ song.song_id }}" data-field="year" list="year-suggestions" value="" placeholder="年">
                     {% endif %}
@@ -460,7 +460,7 @@
         function renderCreditCellAsLink(songId, field, value) {
             const cell = document.querySelector(`.credit-cell[data-song-id="${songId}"][data-field="${field}"]`);
             if (!cell) return;
-            const url = `${creatorSongsBaseUrl}?type=${encodeURIComponent(field)}&name=${encodeURIComponent(value)}`;
+            const url = `${creatorSongsBaseUrl}?type=${encodeURIComponent(field)}&name=${encodeURIComponent(value)}&amp;region_id={{ region_id|default_if_none:'' }}`;
             cell.innerHTML = `<a href="${url}">${escapeHtml(value)}</a>`;
         }
 

@@ -9,6 +9,12 @@
     <form method="get">
         <input type="hidden" name="type" value="{{ creator_type }}">
         <input type="hidden" name="name" value="{{ creator_name }}">
+        <select name="region_id" id="region-select" onchange="this.form.submit()">
+            <option value="" {% if not region_id %}selected{% endif %}>全て</option>
+            {% for r in regions %}
+                <option value="{{ r.id }}" {% if r.id|stringformat:"s" == region_id %}selected{% endif %}>{{ r.name }}</option>
+            {% endfor %}
+        </select>
         <select name="user" id="user" onchange="this.form.submit()">
             {% for user in all_users %}
                 <option value="{{ user.id }}" {% if user == selected_user %}selected{% endif %}>
@@ -73,21 +79,21 @@
                 {% if 'lyricist' in extra_columns %}
                     <td class="pc-cell">
                         {% if song.lyricist %}
-                            <a href="{% url 'creator_songs' %}?type=lyricist&name={{ song.lyricist|urlencode }}">{{ song.lyricist }}</a>
+                            <a href="{% url 'creator_songs' %}?type=lyricist&name={{ song.lyricist|urlencode }}&amp;region_id={{ region_id|default_if_none:'' }}">{{ song.lyricist }}</a>
                         {% endif %}
                     </td>
                 {% endif %}
                 {% if 'composer' in extra_columns %}
                     <td class="pc-cell">
                         {% if song.composer %}
-                            <a href="{% url 'creator_songs' %}?type=composer&name={{ song.composer|urlencode }}">{{ song.composer }}</a>
+                            <a href="{% url 'creator_songs' %}?type=composer&name={{ song.composer|urlencode }}&amp;region_id={{ region_id|default_if_none:'' }}">{{ song.composer }}</a>
                         {% endif %}
                     </td>
                 {% endif %}
                 {% if 'year' in extra_columns %}
                     <td class="pc-cell">
                         {% if song.year %}
-                            <a href="{% url 'creator_songs' %}?type=year&name={{ song.year }}">{{ song.year|year_with_suffix }}</a>
+                            <a href="{% url 'creator_songs' %}?type=year&name={{ song.year }}&amp;region_id={{ region_id|default_if_none:'' }}">{{ song.year|year_with_suffix }}</a>
                         {% endif %}
                     </td>
                 {% endif %}
