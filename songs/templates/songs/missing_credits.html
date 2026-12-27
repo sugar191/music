@@ -61,12 +61,12 @@
       </div>
       <table class="missing-credits-table">
         <thead>
-          <tr><th>曲名</th><th>作詞</th><th>作曲</th><th>年</th><th>検索</th><th>取得</th><th>付け替え</th><th></th></tr>
+          <tr><th>曲名</th><th>作詞</th><th>作曲</th><th>年</th><th>検索</th><th>取得</th><th>名義</th><th>付け替え</th><th></th></tr>
         </thead>
         {% for g in groups %}
           <tbody class="artist-group{% if expand_all %} open{% endif %}" data-artist-id="{{ g.artist.pk }}">
             <tr class="artist-row">
-              <td colspan="8">
+              <td colspan="9">
                 <button type="button" class="group-toggle" title="開く／閉じる"><i class="fa-solid fa-caret-right"></i></button>
                 <input type="hidden" name="artist_id" value="{{ g.artist.pk }}">
                 <span class="toggle-edit">
@@ -76,6 +76,7 @@
                 <span class="group-count">（未入力 <span class="n">{{ g.rows|length }}</span>曲）</span>
                 <a href="https://www.uta-net.com/search/?target=art&type=in&keyword={{ g.artist.name|urlencode:'' }}" target="_blank" rel="noopener" title="歌ネットで歌手を検索" class="utanet-link">歌</a>
                 <a href="{% url 'artist_songs' g.artist.pk %}" target="_blank" rel="noopener" title="この歌手の曲一覧" class="artist-songs-link"><i class="fa-solid fa-list"></i> 曲一覧</a>
+                <a href="#" class="add-credit-link" data-artist-id="{{ g.artist.pk }}" title="この歌手に名義を追加（すぐ保存されます）">名義追加</a>
               </td>
             </tr>
             {% for r in g.rows %}
@@ -99,9 +100,15 @@
                   </a>
                   <small class="fetch-status"></small>
                 </td>
+                <td>
+                  <select class="credit-select" name="credit_{{ r.song.id }}" data-orig="{{ r.song.credit_id }}">
+                    {% for c in g.credits %}
+                      <option value="{{ c.id }}" {% if r.credit_id == c.id|stringformat:"s" %}selected{% endif %}>{{ c.name }}</option>
+                    {% endfor %}
+                  </select>
+                </td>
                 <td class="toggle-edit">
                   <span class="view-mode">
-                    {% if r.song.is_alias_credit %}<small>（{{ r.song.credit.name }}名義）</small>{% endif %}
                     <a href="#" class="edit-link" title="この曲だけ別の歌手に付け替える（いなければ新しく作る）">[付け替え]</a>
                   </span>
                   <input type="text" class="edit-mode" name="artist_{{ r.song.id }}" value="{{ r.artist_name }}" data-orig="{{ g.artist.name }}" required placeholder="付け替え先の歌手名">
@@ -143,7 +150,7 @@
         return input.value.trim() !== (input.dataset.orig || "");
       }
       function refresh(tr) {
-        const dirty = [...tr.querySelectorAll("input[data-orig]")].some(isDirty);
+        const dirty = [...tr.querySelectorAll("input[data-orig], select[data-orig]")].some(isDirty);
         tr.classList.toggle("row-dirty", dirty);
       }
       function dirtyCount() {
@@ -174,6 +181,11 @@
       form.addEventListener("input", (e) => {
         const tr = e.target.closest("tr");
         if (tr) refresh(tr);
+        updateButton();
+      });
+      form.addEventListener("change", (e) => {
+        if (!e.target.matches(".credit-select")) return;
+        refresh(e.target.closest("tr"));
         updateButton();
       });
       // 歌手名・曲名は表示のみ → [編集] でテキストボックスに切り替える
@@ -309,6 +321,43 @@
         }
       });
 
+      // 名義追加（歌手の曲一覧と同じ add_artist_credit を使う。名義はすぐ保存される）
+      const addCreditUrl = "{% url 'add_artist_credit' %}";
+      form.addEventListener("click", async (e) => {
+        const link = e.target.closest(".add-credit-link");
+        if (!link) return;
+        e.preventDefault();
+        const name = (prompt("追加する名義を入力してください") || "").trim();
+        if (!name) return;
+        try {
+          const r = await fetch(addCreditUrl, {
+            method: "POST",
+            headers: { "X-CSRFToken": csrfToken, "Content-Type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({ artist_id: link.dataset.artistId, name }),
+          });
+          const d = await r.json();
+          if (!d.success) { alert(d.error || "名義の追加に失敗しました"); return; }
+          const group = link.closest(".artist-group");
+          group.querySelectorAll(".credit-select").forEach((sel) => {
+            const keep = sel.value;
+            sel.textContent = "";
+            d.credits.forEach((c) => {
+              const opt = document.createElement("option");
+              opt.value = c.id;
+              opt.textContent = c.name;
+              sel.appendChild(opt);
+            });
+            sel.value = keep;
+          });
+          setOpen(group, true);
+          let msg = d.created ? `名義「${name}」を追加しました。` : `名義「${name}」は既にあります。`;
+          if (d.warning) msg += "\n" + d.warning;
+          alert(msg);
+        } catch (err) {
+          alert("通信エラー");
+        }
+      });
+
       // エラー再表示時は入力値が復元されているので初期状態を反映
       form.querySelectorAll("tbody tr").forEach(refresh);
       updateButton();
@@ -334,6 +383,8 @@
     .missing-credits-table .artist-group.open .group-toggle i { transform: rotate(90deg); }
     .missing-credits-table .group-count { color: #666; font-size: 0.9em; margin: 0 6px; }
     .missing-credits-table .artist-songs-link { margin-left: 8px; white-space: nowrap; }
+    .missing-credits-table .add-credit-link { margin-left: 8px; white-space: nowrap; font-size: 0.9em; }
+    .missing-credits-table .credit-select { max-width: 10rem; }
     .missing-credits-table .edit-link { font-size: 0.8em; white-space: nowrap; }
     .missing-credits-table .fetch-cell { white-space: nowrap; }
     .missing-credits-table .utanet-link { margin-left: 4px; font-weight: bold; text-decoration: none; }

@@ -2604,6 +2604,17 @@ def _save_missing_credits(post, ids, errors, shown_artist_names):
                 _move_song_to_artist(song, target)
                 changed += ["artist", "credit"]
 
+        # --- 名義（Song.credit） ---
+        # 付け替えた曲は付け替え先の名義になっているので、プルダウンの値は使わない
+        raw_credit = post.get(f"credit_{song_id}", "")
+        if "artist" not in changed and raw_credit.isdigit() and int(raw_credit) != song.credit_id:
+            credit = ArtistCredit.objects.filter(pk=int(raw_credit)).first()
+            if credit is None or credit.artist_id != song.artist_id:
+                errors.append(f"{label}：選んだ名義がこの歌手のものではありません")
+                continue
+            song.credit = credit
+            changed.append("credit")
+
         # --- 曲名 ---
         new_title = post.get(f"title_{song_id}", "").strip()
         if not new_title:
@@ -2711,7 +2722,11 @@ def _render_missing_credits(request, page_number, params, posted=None):
     qs = _missing_credits_queryset(filters)
 
     # 歌手単位でページ分けする（1人の歌手の曲がページをまたがないように）
-    artist_qs = Artist.objects.filter(pk__in=qs.values("artist_id")).order_by("name", "id")
+    artist_qs = (
+        Artist.objects.filter(pk__in=qs.values("artist_id"))
+        .order_by("name", "id")
+        .prefetch_related("credits")
+    )
     page = Paginator(artist_qs, MISSING_CREDITS_PAGE_SIZE).get_page(page_number)
     page_artists = list(page.object_list)
 
@@ -2730,12 +2745,14 @@ def _render_missing_credits(request, page_number, params, posted=None):
                 lyricist = posted.get(f"lyricist_{song.id}", "")
                 composer = posted.get(f"composer_{song.id}", "")
                 year = posted.get(f"year_{song.id}", "")
+                credit_id = posted.get(f"credit_{song.id}", str(song.credit_id))
             else:
                 title = song.title
                 artist_name = artist.name
                 lyricist = song.lyricist or ""
                 composer = song.composer or ""
                 year = "" if song.year is None else song.year
+                credit_id = str(song.credit_id)
             rows.append(
                 {
                     "song": song,
@@ -2744,6 +2761,7 @@ def _render_missing_credits(request, page_number, params, posted=None):
                     "lyricist": lyricist,
                     "composer": composer,
                     "year": year,
+                    "credit_id": credit_id,
                     "google_q": f"{song.title} {song.credit.name} 作詞 作曲 リリース日",
                 }
             )
@@ -2756,6 +2774,7 @@ def _render_missing_credits(request, page_number, params, posted=None):
                     else artist.name
                 ),
                 "rows": rows,
+                "credits": list(artist.credits.all()),
             }
         )
 
