@@ -79,6 +79,7 @@
                 <a href="https://www.google.com/search?q={{ r.google_q|urlencode }}" target="_blank" rel="noopener" title="Googleで検索">
                   <i class="fa-brands fa-google"></i>
                 </a>
+                <a href="https://www.uta-net.com/search/?target=art&type=in&keyword={{ r.song.artist.name|urlencode:'' }}" target="_blank" rel="noopener" title="歌ネットで歌手を検索" class="utanet-link">歌</a>
               </td>
               <td>
                 <a href="{% url 'artist_songs' r.song.artist_id %}" target="_blank" rel="noopener" title="この歌手の曲一覧">
@@ -278,6 +279,7 @@
     .missing-credits-table td.toggle-edit.editing .view-mode { display: none; }
     .missing-credits-table .edit-link { font-size: 0.8em; white-space: nowrap; }
     .missing-credits-table .fetch-cell { white-space: nowrap; }
+    .missing-credits-table .utanet-link { margin-left: 4px; font-weight: bold; text-decoration: none; }
     .missing-credits-table .fetch-status { cursor: help; }
     .missing-credits-table .delete-btn { background: none; border: none; color: #c00; cursor: pointer; }
   </style>
