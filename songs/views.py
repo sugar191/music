@@ -2734,6 +2734,7 @@ def missing_credits_import_view(request):
     CSV（列: Artist, Song, lyricist, composer, year）から作詞・作曲・年を埋める。
 
     - Artist / Song が空の行、歌手名・曲名が完全一致する曲が無い行はスキップ
+      （歌手名は本名義・別名義・別表記のどれかと一致すればよい）
     - 曲側で既に入力済みの項目は上書きしない（未入力の項目だけ埋める）
     - CSV 側が空の項目は更新しない
     完全一致は Python 側で比較する（MySQL の照合順序は大文字小文字などを区別しないため）。
@@ -2767,12 +2768,23 @@ def missing_credits_import_view(request):
             continue
         rows.append((line_no, artist_name, title, row))
 
-    # 曲名で候補をまとめて取ってきて、(歌手名, 曲名) の完全一致で引けるようにする
+    # 曲名で候補をまとめて取ってきて、(歌手名, 曲名) の完全一致で引けるようにする。
+    # 歌手名は本名義（Artist.name）・別名義（ArtistCredit）・別表記（ArtistAlias）の
+    # どれで書かれていても当たるよう、全部の名前をキーとして登録しておく。
     songs_by_key = defaultdict(list)
     titles = list({t for _, _, t, _ in rows})
     for i in range(0, len(titles), 500):
-        for song in Song.objects.filter(title__in=titles[i:i + 500]).select_related("artist"):
-            songs_by_key[(song.artist.name, song.title)].append(song)
+        candidates = (
+            Song.objects.filter(title__in=titles[i:i + 500])
+            .select_related("artist")
+            .prefetch_related("artist__credits", "artist__aliases")
+        )
+        for song in candidates:
+            names = {song.artist.name}
+            names.update(c.name for c in song.artist.credits.all())
+            names.update(a.name for a in song.artist.aliases.all())
+            for name in names:
+                songs_by_key[(name, song.title)].append(song)
 
     not_found = []
     bad_years = []
