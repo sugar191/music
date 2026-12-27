@@ -15,6 +15,13 @@
     .history-btn { border: none; background: none; padding: 4px 2px; font-size: 1rem; color: #257de0; cursor: pointer; vertical-align: middle; }
     /* アイコンが無い行も幅は取っておき、点数欄の位置を揃える */
     .history-btn[hidden] { display: inline-block; visibility: hidden; }
+    .tieup-btn { border: none; background: none; padding: 2px 0; font-size: inherit; text-align: left; color: #257de0; cursor: pointer; }
+    .tieup-btn.empty { color: #999; }
+    #tieupModal .modal-content { margin-top: 80px; max-height: calc(100vh - 160px); overflow-y: auto; }
+    #tieupList { list-style: none; margin: 0 0 12px; padding: 0; text-align: left; }
+    #tieupList li { padding: 6px 0; border-bottom: 1px solid #ddd; overflow-wrap: anywhere; }
+    #tieupForm { display: grid; gap: 8px; text-align: left; }
+    #tieupForm input, #tieupForm select { width: 100%; box-sizing: border-box; font-size: 16px; }
 </style>
 <!-- ユーザー選択プルダウン -->
 <div class="top-bar">
@@ -65,6 +72,7 @@
                 <th class="pc-cell">作曲</th>
                 <th class="pc-cell">年</th>
                 <th class="pc-cell">名義</th>
+                <th class="pc-cell">タイアップ</th>
                 <th class="pc-cell"><input type="checkbox" id="bulk-select-all"></th>
             </tr>
         </thead>
@@ -80,6 +88,7 @@
                 <td class="count-cell">{{ entry.rank }}</td>
                 <td class="mobile-cell">
                     {% include "songs/partials/_song_title_cell.html" with show_artist=False show_lyricist=True show_composer=True show_year=True %}
+                    <button type="button" class="tieup-btn song-meta" data-song-id="{{ song.song_id }}"></button>
                 </td>
                 <td class="pc-cell">
                     <a href="https://www.youtube.com/results?search_query={{ song.artist_name|urlencode }}+{{ song.song_title|urlencode }}" target="_blank" rel="noopener noreferrer">{{ song.song_title }}</a>
@@ -140,12 +149,15 @@
                     </select>
                 </td>
                 <td class="pc-cell">
+                    <button type="button" class="tieup-btn" data-song-id="{{ song.song_id }}"></button>
+                </td>
+                <td class="pc-cell">
                     <input type="checkbox" class="bulk-row-check" data-song-id="{{ song.song_id }}">
                 </td>
             </tr>
             {% endwith %}
             {% empty %}
-                <tr><td colspan="10">曲が見つかりませんでした。</td></tr>
+                <tr><td colspan="12">曲が見つかりませんでした。</td></tr>
             {% endfor %}
         </tbody>
     </table>
@@ -173,6 +185,39 @@
         {% include "songs/partials/_score_history.html" %}
     </div>
 </div>
+<!-- タイアップの登録 -->
+<div id="tieupModal" class="modal" style="display:none;">
+    <div class="modal-content">
+        <span class="close" id="tieupClose">&times;</span>
+        <h3 id="tieupSongTitle"></h3>
+        <ul id="tieupList"></ul>
+        <form id="tieupForm">
+            <b id="tieupFormTitle"></b>
+            <label>種別
+                <select name="category">
+                    {% for code, label in work_categories %}<option value="{{ code }}">{{ label }}</option>{% endfor %}
+                </select>
+            </label>
+            <label>作品名
+                <input type="text" name="title" list="work-suggestions" maxlength="200" required autocomplete="off">
+            </label>
+            <label>使われ方
+                <select name="usage">
+                    {% for code, label in tieup_usages %}<option value="{{ code }}">{{ label }}</option>{% endfor %}
+                </select>
+            </label>
+            <label>備考
+                <input type="text" name="note" maxlength="200" placeholder="第2期 など" autocomplete="off">
+            </label>
+            <div>
+                <button type="submit">保存</button>
+                <button type="button" id="tieupCancelEdit" hidden>編集をやめる</button>
+            </div>
+        </form>
+        <datalist id="work-suggestions"></datalist>
+    </div>
+</div>
+{{ tieups|json_script:"tieup-data" }}
 <!-- 名義追加モーダル -->
 <div id="addCreditModal" class="modal" style="display:none;">
     <div class="modal-content">
@@ -235,6 +280,140 @@
                 })
                 .catch(console.error);
         }
+
+        // ===== タイアップ =====
+        const tieupsBySong = JSON.parse(document.getElementById("tieup-data").textContent);
+        const tieupModal = document.getElementById("tieupModal");
+        const tieupForm = document.getElementById("tieupForm");
+        const tieupList = document.getElementById("tieupList");
+        const workSuggestions = document.getElementById("work-suggestions");
+        let tieupSongId = null;
+        let editingTieupId = null;
+
+        // 一覧のボタン（PC用とスマホ用の2つある）の表示
+        function renderTieupButton(btn) {
+            const tieups = tieupsBySong[btn.dataset.songId] || [];
+            btn.replaceChildren();
+            tieups.forEach(t => {
+                const div = document.createElement("div");
+                div.textContent = t.label;
+                btn.appendChild(div);
+            });
+            if (!tieups.length) btn.textContent = "＋タイアップ";
+            btn.classList.toggle("empty", !tieups.length);
+        }
+
+        // 入力欄を戻す。続けて登録しやすいよう、種別と使われ方は直前のまま残す
+        function setTieupForm(tieup) {
+            editingTieupId = tieup ? tieup.id : null;
+            const f = tieupForm.elements;
+            if (tieup) {
+                f.category.value = tieup.category;
+                f.usage.value = tieup.usage;
+            }
+            f.title.value = tieup ? tieup.title : "";
+            f.note.value = tieup ? tieup.note : "";
+            document.getElementById("tieupFormTitle").textContent = tieup ? "編集" : "追加";
+            document.getElementById("tieupCancelEdit").hidden = !tieup;
+        }
+
+        function renderTieupList() {
+            tieupList.replaceChildren();
+            (tieupsBySong[tieupSongId] || []).forEach(t => {
+                const li = document.createElement("li");
+                li.append(t.label + " ");
+                [["編集", () => setTieupForm(t)], ["削除", () => deleteTieup(t)]].forEach(([text, handler]) => {
+                    const btn = document.createElement("button");
+                    btn.type = "button";
+                    btn.textContent = text;
+                    btn.addEventListener("click", handler);
+                    li.append(btn, " ");
+                });
+                tieupList.appendChild(li);
+            });
+        }
+
+        function postTieup(url, params) {
+            showOverlay();
+            fetch(url, {
+                method: "POST",
+                headers: { "X-CSRFToken": csrfToken },
+                body: new URLSearchParams(params),
+            })
+            .then(r => r.json())
+            .then(data => {
+                if (!data.success) {
+                    alert(`タイアップの保存エラー: ${data.error}`);
+                    return;
+                }
+                tieupsBySong[data.song_id] = data.tieups;
+                document.querySelectorAll(`.tieup-btn[data-song-id="${data.song_id}"]`).forEach(renderTieupButton);
+                renderTieupList();
+                setTieupForm(null);
+            })
+            .catch(error => {
+                alert("タイアップの保存中にエラーが発生しました");
+                console.error(error);
+            })
+            .finally(() => {
+                hideOverlay();
+            });
+        }
+
+        function deleteTieup(t) {
+            if (confirm(`「${t.label}」を削除しますか？`)) {
+                postTieup("{% url 'delete_tieup' %}", { tieup_id: t.id });
+            }
+        }
+
+        document.querySelectorAll(".tieup-btn").forEach(btn => {
+            renderTieupButton(btn);
+            btn.addEventListener("click", function () {
+                tieupSongId = this.dataset.songId;
+                document.getElementById("tieupSongTitle").textContent = this.closest("tr").dataset.title;
+                renderTieupList();
+                setTieupForm(null);
+                tieupModal.style.display = "block";
+            });
+        });
+        tieupForm.addEventListener("submit", function (e) {
+            e.preventDefault();
+            postTieup("{% url 'save_tieup' %}", {
+                song_id: tieupSongId,
+                tieup_id: editingTieupId || "",
+                category: this.elements.category.value,
+                title: this.elements.title.value,
+                usage: this.elements.usage.value,
+                note: this.elements.note.value,
+            });
+        });
+        document.getElementById("tieupCancelEdit").addEventListener("click", () => setTieupForm(null));
+        document.getElementById("tieupClose").addEventListener("click", () => { tieupModal.style.display = "none"; });
+        window.addEventListener("click", (e) => { if (e.target === tieupModal) tieupModal.style.display = "none"; });
+
+        // 作品名の入力候補。打ち終わりを少し待ってから取りに行く
+        let suggestTimer = null;
+        function loadWorkSuggestions() {
+            clearTimeout(suggestTimer);
+            suggestTimer = setTimeout(() => {
+                const f = tieupForm.elements;
+                const params = new URLSearchParams({ category: f.category.value, q: f.title.value });
+                fetch("{% url 'work_suggestions' %}?" + params)
+                    .then(r => r.json())
+                    .then(d => {
+                        // 待っている間に入力が進んでいたら、古い結果は捨てる
+                        if (params.get("q") !== f.title.value || params.get("category") !== f.category.value) return;
+                        workSuggestions.replaceChildren(...d.titles.map(title => {
+                            const option = document.createElement("option");
+                            option.value = title;
+                            return option;
+                        }));
+                    })
+                    .catch(console.error);
+            }, 200);
+        }
+        tieupForm.elements.title.addEventListener("input", loadWorkSuggestions);
+        tieupForm.elements.category.addEventListener("change", loadWorkSuggestions);
 
         // 点数入力処理
         document.querySelectorAll(".score-input").forEach(input => {

@@ -41,7 +41,7 @@ from .views import (
     song_merge_view,
     creator_rename_view,
 )
-from . import views_dump
+from . import views_dump, views_tieup
 
 urlpatterns = [
     path("ranking/", ranking_view, name="ranking"),
@@ -75,6 +75,9 @@ urlpatterns = [
     # 上は作詞・作曲・年、下は Song.credit（名義）。紛らわしいので取り違え注意。
     path("update-song-credit/", update_song_credit_view, name="update_song_credit"),
     path("artist-credits/add/", add_artist_credit_view, name="add_artist_credit"),
+    path("song-tieups/save/", views_tieup.save_tieup_view, name="save_tieup"),
+    path("song-tieups/delete/", views_tieup.delete_tieup_view, name="delete_tieup"),
+    path("works/suggest/", views_tieup.work_suggestions_view, name="work_suggestions"),
     path("lyricists/", creator_list_view, {"creator_type": "lyricist"}, name="lyricist_list"),
     path("composers/", creator_list_view, {"creator_type": "composer"}, name="composer_list"),
     path("years/", creator_list_view, {"creator_type": "year"}, name="year_list"),

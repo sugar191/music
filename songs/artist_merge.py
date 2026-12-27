@@ -21,6 +21,7 @@ from .models import (
     Rating,
     RatingHistory,
     Song,
+    SongTieup,
 )
 from .rating_history import merge_song_history, record_rating
 from .utils import normalize
@@ -61,7 +62,11 @@ def _pair_songs(wrong, target):
     照合順序に従うため（ja_0900_as_cs ではひらがなとカタカナが同じ扱いになる）。
     完全一致が無ければ、大文字小文字や全角半角だけが違う曲を候補にする。
     """
-    wrong_songs = list(wrong.songs.select_related("credit").order_by("title", "id"))
+    wrong_songs = list(
+        wrong.songs.select_related("credit")
+        .prefetch_related("tieups__work")
+        .order_by("title", "id")
+    )
     target_songs = list(target.songs.order_by("title", "id"))
 
     matched = {}
@@ -155,6 +160,7 @@ def _pair_plan(w_song, t_song, exact, ratings):
         "exact": exact,
         "same_key": same_key(w_song.id),
         "dropped": dropped,
+        "tieups": list(w_song.tieups.all()),
         "ratings": [
             _compare_rating(r, t_ratings.get(user_id))
             for user_id, r in ratings.get(w_song.id, {}).items()
@@ -268,8 +274,29 @@ def _merge_rating(row, target_song, choices):
     record_rating(t.pk)  # 履歴の最後が残した点数と違っていれば足す
 
 
+def _merge_tieups(w_song, t_song):
+    """
+    誤り側のタイアップを正式側へ移す（移さないと曲と一緒に CASCADE で消える）。
+    同じ作品・同じ使われ方が正式側にもあれば1件にまとめ、備考は両方残す。
+    """
+    max_length = SongTieup._meta.get_field("note").max_length
+    existing = {(t.work_id, t.usage): t for t in t_song.tieups.all()}
+    for w in w_song.tieups.all():
+        t = existing.get((w.work_id, w.usage))
+        if t is None:
+            SongTieup.objects.filter(pk=w.pk).update(song=t_song)
+        elif w.note and w.note not in t.note:
+            note = f"{t.note}／{w.note}" if t.note else w.note
+            if len(note) > max_length:
+                raise MergeError(
+                    f"「{t_song.title}」のタイアップの備考が長すぎてまとめられません。"
+                    "先にどちらかを短くしてください。"
+                )
+            SongTieup.objects.filter(pk=t.pk).update(note=note)
+
+
 def _merge_pair(pair, choices):
-    """誤り側の曲の情報・採点・履歴を正式側の曲へまとめ、誤り側の曲を消す。"""
+    """誤り側の曲の情報・採点・履歴・タイアップを正式側の曲へまとめ、誤り側の曲を消す。"""
     w_song, t_song = pair["wrong"], pair["target"]
     fill = {
         f: getattr(w_song, f)
@@ -285,6 +312,7 @@ def _merge_pair(pair, choices):
         RatingHistory.objects.filter(song=w_song).values_list("user_id", flat=True)
     ):
         merge_song_history(user_id, w_song.pk, t_song.pk, keep_wrong=False)
+    _merge_tieups(w_song, t_song)
     w_song.delete()
 
 

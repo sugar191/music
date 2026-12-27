@@ -16,6 +16,8 @@ from .models import (
     Rating,
     RatingHistory,
     MusicRegion,
+    Work,
+    SongTieup,
     find_artist_by_any_name,
 )
 from .api_serializers import (
@@ -490,6 +492,24 @@ def rating_history_list(request):
     """
     qs = RatingHistory.objects.order_by("id").values(
         "user_id", "song_id", "date", "score"
+    )
+    return Response(list(qs))
+
+
+@api_view(["GET"])
+@permission_classes([permissions.IsAuthenticated])
+def work_list(request):
+    """GET /api/works/  タイアップ先の作品の一覧。開発環境への同期用。"""
+    qs = Work.objects.order_by("id").values("id", "category", "title", "format_title")
+    return Response(list(qs))
+
+
+@api_view(["GET"])
+@permission_classes([permissions.IsAuthenticated])
+def song_tieup_list(request):
+    """GET /api/song_tieups/  曲のタイアップの一覧。開発環境への同期用。"""
+    qs = SongTieup.objects.order_by("id").values(
+        "song_id", "work_id", "usage", "note"
     )
     return Response(list(qs))
 

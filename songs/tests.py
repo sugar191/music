@@ -7,7 +7,9 @@ from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.core.management import CommandError, call_command
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from rest_framework.authtoken.models import Token
 
@@ -19,7 +21,7 @@ from .artist_merge import (
     merge_artists,
     merge_songs,
 )
-from .models import Artist, MusicRegion, Rating, RatingHistory, Song
+from .models import Artist, MusicRegion, Rating, RatingHistory, Song, Work
 from .rank_history import artist_rank_history, song_rank_history
 from .rating_history import record_rating
 from .services import call_artist_top_n_multi, call_song_ranking
@@ -754,3 +756,171 @@ class CreatorRenameTestCase(TestCase):
         self.assertEqual(self.client.get(self.url).status_code, 200)
         res = self.client.get(self.url, {"wrong": "x", "correct": "x", "lyricist": 1})
         self.assertContains(res, "同じです")
+
+
+class TieupTestCase(TestCase):
+    """曲のタイアップ（Work / SongTieup）。"""
+
+    def setUp(self):
+        self.user = User.objects.create_superuser("admin", password="x")
+        self.artist = Artist.objects.create(name="歌手")
+        self.song = self.make_song("曲A")
+        self.client.force_login(self.user)
+
+    def make_song(self, title, artist=None):
+        artist = artist or self.artist
+        return Song.objects.create(
+            title=title, artist=artist, credit=artist.ensure_primary_credit()
+        )
+
+    def save(self, status=200, **params):
+        data = {
+            "song_id": self.song.pk,
+            "category": "anime",
+            "title": "作品ABC",
+            "usage": "op",
+            "note": "",
+            **params,
+        }
+        res = self.client.post(reverse("save_tieup"), data)
+        self.assertEqual(res.status_code, status, res.content.decode())
+        return res.json()
+
+    def labels(self, song):
+        return [str(t) for t in song.tieups.select_related("work")]
+
+    def test_add_reuses_work_and_rejects_duplicate(self):
+        self.save(note="第2期")
+        self.save(title="作品ａｂｃ", usage="ed")  # 全角・小文字でも同じ作品
+        self.save(category="drama", usage="other")
+        self.assertEqual(
+            self.labels(self.song),
+            ["アニメ『作品ABC』OP（第2期）", "アニメ『作品ABC』ED", "ドラマ『作品ABC』"],
+        )
+        self.assertEqual(Work.objects.count(), 2)
+        self.assertIn("既に登録", self.save(status=400)["error"])
+
+    def test_invalid_input_changes_nothing(self):
+        for params in (
+            {"title": " "},
+            {"title": "あ" * 201},
+            {"note": "あ" * 201},
+            {"category": "x"},
+            {"usage": "x"},
+        ):
+            self.save(status=400, **params)
+        self.save(status=404, song_id="")
+        self.save(status=404, tieup_id="999")
+        self.assertFalse(Work.objects.exists())
+
+    def test_edit_and_delete_remove_unused_work(self):
+        tieup = self.save(title="打ち間違い")["tieups"][0]
+        rows = self.save(tieup_id=tieup["id"], title="正しい名前")["tieups"]
+        self.assertEqual([r["label"] for r in rows], ["アニメ『正しい名前』OP"])
+        self.assertEqual(Work.objects.get().title, "正しい名前")
+
+        other = self.make_song("曲B")
+        self.save(song_id=other.pk, title="正しい名前")
+        url = reverse("delete_tieup")
+        self.client.post(url, {"tieup_id": tieup["id"]})
+        self.assertTrue(Work.objects.exists())  # 曲Bがまだ使っている
+        self.client.post(url, {"tieup_id": other.tieups.get().pk})
+        self.assertFalse(Work.objects.exists())
+
+    def test_suggestions(self):
+        self.save()
+        url = reverse("work_suggestions")
+        res = self.client.get(url, {"category": "anime", "q": "ａｂ"})
+        self.assertEqual(res.json()["titles"], ["作品ABC"])
+        res = self.client.get(url, {"category": "drama", "q": "ab"})
+        self.assertEqual(res.json()["titles"], [])
+
+    def test_song_list_page(self):
+        self.save(title="</script>")
+        url = reverse("artist_songs", args=[self.artist.pk])
+        with CaptureQueriesContext(connection) as ctx:
+            res = self.client.get(url)
+            query_count = len(ctx)
+        self.assertEqual(
+            res.context["tieups"][self.song.pk][0]["label"], "アニメ『</script>』OP"
+        )
+        self.assertNotContains(res, "『</script>』")
+
+        for i in range(3):  # 曲が増えてもクエリ数は変わらない
+            self.save(song_id=self.make_song(f"追加{i}").pk, title=f"作品{i}")
+        with self.assertNumQueries(query_count):
+            self.client.get(url)
+
+    def test_song_merge_keeps_tieups(self):
+        wrong = self.make_song("曲Ａ誤")
+        self.save(note="第1期")
+        self.save(song_id=wrong.pk, note="第2期")
+        self.save(song_id=wrong.pk, title="別作品", usage="insert")
+        res = self.client.get(
+            reverse("song_merge"),
+            {
+                "artist": f"#{self.artist.pk}",
+                "wrong": wrong.pk,
+                "target": self.song.pk,
+            },
+        )
+        self.assertContains(res, "アニメ『別作品』挿入歌")
+        merge_songs(
+            wrong.pk,
+            self.song.pk,
+            signature=res.context["plan"]["signature"],
+            choices={},
+        )
+        self.assertCountEqual(
+            self.labels(self.song),
+            ["アニメ『作品ABC』OP（第1期／第2期）", "アニメ『別作品』挿入歌"],
+        )
+
+    def test_artist_merge_keeps_tieups(self):
+        wrong_artist = Artist.objects.create(name="誤った歌手")
+        same = self.make_song("曲A", wrong_artist)  # 正式側にもある曲
+        moved = self.make_song("曲C", wrong_artist)
+        self.save(song_id=same.pk)
+        self.save(song_id=moved.pk, usage="ed")
+        plan = build_plan(wrong_artist, self.artist)
+        merge_artists(
+            wrong_artist.pk, self.artist.pk, signature=plan["signature"], choices={}
+        )
+        self.assertEqual(self.labels(self.song), ["アニメ『作品ABC』OP"])
+        self.assertEqual(self.labels(moved), ["アニメ『作品ABC』ED"])
+
+    def test_api_and_admin(self):
+        self.save(note="第2期")
+        token = Token.objects.create(user=self.user)
+        auth = {"HTTP_AUTHORIZATION": f"Token {token.key}"}
+        work = Work.objects.get()
+        self.assertEqual(
+            self.client.get("/api/works/", **auth).json(),
+            [
+                {
+                    "id": work.pk,
+                    "category": "anime",
+                    "title": "作品ABC",
+                    "format_title": "作品abc",
+                }
+            ],
+        )
+        self.assertEqual(
+            self.client.get("/api/song_tieups/", **auth).json(),
+            [
+                {
+                    "song_id": self.song.pk,
+                    "work_id": work.pk,
+                    "usage": "op",
+                    "note": "第2期",
+                }
+            ],
+        )
+        for name, args in (
+            ("songs_work_changelist", []),
+            ("songs_work_change", [work.pk]),
+            ("songs_songtieup_changelist", []),
+            ("songs_song_change", [self.song.pk]),
+        ):
+            res = self.client.get(reverse(f"admin:{name}", args=args))
+            self.assertEqual(res.status_code, 200, name)

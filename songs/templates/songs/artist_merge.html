@@ -65,6 +65,9 @@
                 {% for d in p.dropped %}
                   <br><small>{{ d.label }}は正式側の「{{ d.target }}」を残します（誤り側：{{ d.wrong }}）</small>
                 {% endfor %}
+                {% for t in p.tieups %}
+                  <br><small>タイアップ「{{ t }}」を正式側にまとめます</small>
+                {% endfor %}
                 {% if not p.ratings %}<br><small>誤り側に採点はありません。</small>{% endif %}
               </td>
             </tr>

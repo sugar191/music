@@ -17,6 +17,9 @@ urlpatterns = [
     ),
     # 好み度の履歴（RatingHistory）の一覧。同期スクリプト用
     path("rating_history/", api_views.rating_history_list),
+    # タイアップ先の作品（Work）と、曲との対応（SongTieup）。同期スクリプト用
+    path("works/", api_views.work_list),
+    path("song_tieups/", api_views.song_tieup_list),
     path("ratings/score/update", api_views.update_score, name="update"),  # POST
     path(
         "songs/create_with_artist",

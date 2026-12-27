@@ -370,6 +370,100 @@ class Song(models.Model):
         return not self.credit.is_primary
 
 
+class Work(models.Model):
+    """
+    タイアップ先の作品（アニメ・ドラマなど）。
+
+    続編や期ごとには分けず、シリーズで1件にまとめる。「第2期」などは
+    SongTieup.note に書く。
+    """
+
+    # DBに入るのは左のコード。右の表示名は変えてよいが、コードは変えないこと
+    # （登録済みの行が迷子になる）。種類を増やすときは1行足して makemigrations。
+    CATEGORY_CHOICES = [
+        ("anime", "アニメ"),
+        ("drama", "ドラマ"),
+        ("movie", "映画"),
+        ("game", "ゲーム"),
+        ("cm", "CM"),
+        ("other", "その他"),
+    ]
+
+    category = models.CharField("種別", max_length=20, choices=CATEGORY_CHOICES)
+    title = models.CharField("作品名", max_length=200)
+    # 検索・突き合わせ用に正規化した作品名。save() で必ず title から作る
+    format_title = models.CharField(
+        max_length=200, blank=True, default="", editable=False
+    )
+
+    class Meta:
+        verbose_name = "作品"
+        verbose_name_plural = "作品"
+        ordering = ["category", "title"]
+        unique_together = ("category", "title")
+        indexes = [
+            models.Index(fields=["format_title"]),
+        ]
+
+    def __str__(self):
+        return f"{self.get_category_display()}『{self.title}』"
+
+    def save(self, *args, **kwargs):
+        self.format_title = normalize(self.title)
+        super().save(*args, **kwargs)
+
+    @classmethod
+    def resolve(cls, category, title):
+        """作品を取得する（無ければ作る）。全角半角・大文字小文字の違いは同じ作品とみなす。"""
+        title = title.strip()
+        same = cls.objects.filter(category=category)
+        return (
+            same.filter(title=title).first()
+            or same.filter(format_title=normalize(title)).first()
+            or cls.objects.create(category=category, title=title)
+        )
+
+
+class SongTieup(models.Model):
+    """曲×作品のタイアップ。1曲に複数、1作品に複数付けられる。"""
+
+    # 増やし方と注意は Work.CATEGORY_CHOICES と同じ。
+    # 「不明」は NULL ではなく other に入れる（MySQL の UNIQUE は NULL 同士を
+    # 別の値として扱うため、NULL だと重複を防げない）。
+    USAGE_OTHER = "other"
+    USAGE_CHOICES = [
+        ("op", "OP"),
+        ("ed", "ED"),
+        ("theme", "主題歌"),
+        ("insert", "挿入歌"),
+        ("cm", "テーマ・CMソング"),
+        (USAGE_OTHER, "その他"),
+    ]
+
+    song = models.ForeignKey(
+        Song, on_delete=models.CASCADE, related_name="tieups", verbose_name="曲"
+    )
+    work = models.ForeignKey(
+        Work, on_delete=models.CASCADE, related_name="tieups", verbose_name="作品"
+    )
+    usage = models.CharField(
+        "使われ方", max_length=20, choices=USAGE_CHOICES, default=USAGE_OTHER
+    )
+    note = models.CharField("備考", max_length=200, blank=True, default="")
+
+    class Meta:
+        verbose_name = "タイアップ"
+        verbose_name_plural = "タイアップ"
+        ordering = ["id"]
+        unique_together = ("song", "work", "usage")
+
+    def __str__(self):
+        """例: アニメ『作品名』OP（第2期）"""
+        usage = "" if self.usage == self.USAGE_OTHER else self.get_usage_display()
+        note = f"（{self.note}）" if self.note else ""
+        return f"{self.work}{usage}{note}"
+
+
 class Rating(models.Model):
     """
     ユーザー×曲の採点。score（好み度）と karaoke_score（カラオケ採点機の点数）は

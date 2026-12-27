@@ -39,6 +39,8 @@ from .models import (
     MusicRegion,
     ArtistYearPreference,
     UserProfile,
+    Work,
+    SongTieup,
     find_artist_by_any_name,
     parse_top_ns,
     format_top_ns,
@@ -54,6 +56,7 @@ from .artist_merge import (
 )
 from .rank_history import artist_rank_history, song_rank_history
 from .utils import normalize
+from .views_tieup import tieups_by_song
 from .services import (
     call_artist_song_top_n,
     call_artist_insufficient_songs,
@@ -1204,6 +1207,9 @@ def artist_song_list_view(request, artist_id):
             "composer_suggestions": composer_suggestions,
             "year_suggestions": year_suggestions,
             "credits": credits,
+            "tieups": tieups_by_song(artist),
+            "work_categories": Work.CATEGORY_CHOICES,
+            "tieup_usages": SongTieup.USAGE_CHOICES,
         },
     )
 

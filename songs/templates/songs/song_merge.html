@@ -53,6 +53,10 @@
       <p><small>{{ d.label }}は正表記側の「{{ d.target }}」を残します（誤表記側：{{ d.wrong }}）</small></p>
     {% endfor %}
 
+    {% for t in p.tieups %}
+      <p><small>タイアップ「{{ t }}」を正表記側にまとめます</small></p>
+    {% endfor %}
+
     {% if p.ratings %}
       {% if plan.choice_count %}
         <p>

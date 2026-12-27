@@ -9,6 +9,8 @@ from .models import (
     MusicRegion,
     ArtistYearPreference,
     UserProfile,
+    Work,
+    SongTieup,
 )
 from import_export import resources
 from import_export.admin import ImportExportModelAdmin
@@ -82,6 +84,14 @@ class ArtistAliasAdmin(BaseResourceAdmin):
     search_fields = ["name", "artist__name"]
 
 
+class SongTieupInline(admin.TabularInline):
+    """曲・作品の編集画面でタイアップを追加・編集できるようにする。"""
+
+    model = SongTieup
+    extra = 0
+    autocomplete_fields = ["song", "work"]
+
+
 class SongResource(resources.ModelResource):
     class Meta:
         model = Song
@@ -97,6 +107,34 @@ class SongAdmin(BaseResourceAdmin):
     list_select_related = ["artist", "credit"]
     search_fields = ["title", "artist__name", "credit__name"]
     autocomplete_fields = ["artist", "credit"]
+    inlines = [SongTieupInline]
+
+
+class WorkResource(resources.ModelResource):
+    class Meta:
+        model = Work
+
+
+class WorkAdmin(BaseResourceAdmin):
+    resource_class = WorkResource
+    list_display = ["title", "category"]
+    list_filter = ["category"]
+    search_fields = ["title", "format_title"]
+    inlines = [SongTieupInline]
+
+
+class SongTieupResource(resources.ModelResource):
+    class Meta:
+        model = SongTieup
+
+
+class SongTieupAdmin(BaseResourceAdmin):
+    resource_class = SongTieupResource
+    list_display = ["work", "usage", "song", "song__artist", "note"]
+    list_filter = ["work__category", "usage"]
+    list_select_related = ["work", "song__artist"]
+    search_fields = ["work__title", "song__title", "song__artist__name", "note"]
+    autocomplete_fields = ["song", "work"]
 
 
 class RatingResource(resources.ModelResource):
@@ -149,6 +187,8 @@ admin.site.register(Artist, ArtistAdmin)
 admin.site.register(ArtistCredit, ArtistCreditAdmin)
 admin.site.register(ArtistAlias, ArtistAliasAdmin)
 admin.site.register(Song, SongAdmin)
+admin.site.register(Work, WorkAdmin)
+admin.site.register(SongTieup, SongTieupAdmin)
 admin.site.register(Rating, RatingAdmin)
 admin.site.register(RatingHistory, RatingHistoryAdmin)
 admin.site.register(ArtistYearPreference, ArtistYearPreferenceAdmin)
