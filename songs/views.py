@@ -2444,7 +2444,8 @@ def user_settings_view(request):
 # 管理者用：作詞・作曲・年の未入力曲の一括入力
 # ---------------------------------------------------------------------------
 
-MISSING_CREDITS_PAGE_SIZE = 100
+# 未入力の曲ページは歌手単位でページ分けする（1ページの歌手数）
+MISSING_CREDITS_PAGE_SIZE = 50
 
 
 def _is_superuser(user):
@@ -2464,12 +2465,18 @@ def missing_credits_view(request):
         page = request.POST.get("page", "1")
         filter_qs = request.POST.get("filter_qs", "")
         ids = [int(i) for i in request.POST.getlist("song_id") if i.isdigit()]
+        artist_ids = [int(i) for i in request.POST.getlist("artist_id") if i.isdigit()]
 
         errors = []
         saved = 0
         try:
             with transaction.atomic():
-                saved = _save_missing_credits(request.POST, ids, errors)
+                # 曲の行の歌手名は「表示時の歌手名」と比べるので、歌手の行の改名より前に控えておく
+                shown_artist_names = dict(
+                    Song.objects.filter(pk__in=ids).values_list("pk", "artist__name")
+                )
+                saved = _save_artist_names(request.POST, artist_ids, errors)
+                saved += _save_missing_credits(request.POST, ids, errors, shown_artist_names)
                 if errors:
                     # 1件でも失敗したら全部取り消す
                     raise _MissingCreditsRollback
@@ -2480,7 +2487,7 @@ def missing_credits_view(request):
                 request, page, QueryDict(filter_qs), posted=request.POST
             )
 
-        messages.success(request, f"{saved}曲を保存しました。")
+        messages.success(request, f"{saved}件を保存しました。")
         params = QueryDict(filter_qs, mutable=True)
         params["page"] = page
         return redirect(f"{reverse('missing_credits')}?{params.urlencode()}")
@@ -2520,20 +2527,50 @@ def _move_song_to_artist(song, target):
     song.credit = new_credit
 
 
-def _save_missing_credits(post, ids, errors):
+def _save_artist_names(post, artist_ids, errors):
+    """
+    歌手の行での改名を保存する。保存した歌手数を返す。
+    同じ地域に同名の歌手が既にいる場合はエラーにする（統合は別機能で行う）。
+    """
+    saved = 0
+    for artist in Artist.objects.filter(pk__in=artist_ids):
+        new_name = post.get(f"artist_name_{artist.pk}", "").strip()
+        if not new_name:
+            errors.append(f"{artist.name}：歌手名が空です")
+            continue
+        if new_name == artist.name:
+            continue
+        dup = (
+            Artist.objects.filter(name=new_name, region_id=artist.region_id)
+            .exclude(pk=artist.pk)
+            .exists()
+        )
+        if dup:
+            errors.append(
+                f"{artist.name}：同じ地域に「{new_name}」が既にいるため改名できません"
+                "（曲ごとに付け替えるか、歌手の統合を使ってください）"
+            )
+            continue
+        _rename_artist(artist, new_name)
+        saved += 1
+    return saved
+
+
+def _save_missing_credits(post, ids, errors, shown_artist_names):
     """
     一覧の入力内容を保存する。保存した曲数を返し、問題は errors に積む。
     呼び出し側の transaction.atomic() の中で動かす前提。
 
-    歌手名の変更:
+    曲の行の歌手名（付け替え）:
       - 同じ地域に同名の Artist が既にある → この曲だけその Artist に付け替える
-        （付け替えで曲が0件になった元の Artist は削除する）
-      - 無い → Artist 自体の名前を変える（その歌手の他の曲にも反映される）
+      - 無い → 同じ地域に新しい Artist を作り、この曲だけ付け替える
+      付け替えで曲が0件になった元の Artist は削除する。
+      歌手そのものの改名は歌手の行で行う（_save_artist_names）。
     """
     songs = Song.objects.select_related("artist", "credit").in_bulk(ids)
-    # 比較は「表示時の値」と行う。同じ歌手の別の行で先に改名されても、
-    # 触っていない行が古い名前で上書きしに来ないようにするため。
-    orig_artist_names = {sid: s.artist.name for sid, s in songs.items()}
+    # 比較は「表示時の値」（shown_artist_names: 歌手の行の改名より前に控えたもの）と行う。
+    # 歌手の行で改名しても、触っていない曲の行が古い名前で付け替えに来ないようにするため。
+    orig_artist_names = shown_artist_names
 
     saved = 0
     moved_from = set()  # 付け替えで曲が抜けた Artist（最後に0曲なら削除する）
@@ -2549,21 +2586,23 @@ def _save_missing_credits(post, ids, errors):
         if not new_artist_name:
             errors.append(f"{label}：歌手名が空です")
             continue
-        if new_artist_name != orig_artist_names[song_id]:
-            artist = Artist.objects.get(pk=song.artist_id)  # 先の行で改名済みかもしれない
+        if new_artist_name != orig_artist_names.get(song_id, song.artist.name):
+            artist = Artist.objects.get(pk=song.artist_id)  # 歌手の行で改名済みかもしれない
             if artist.name != new_artist_name:
-                existing = (
+                target = (
                     Artist.objects.filter(name=new_artist_name, region_id=artist.region_id)
                     .exclude(pk=artist.pk)
                     .first()
                 )
-                if existing:
-                    moved_from.add(song.artist_id)
-                    _move_song_to_artist(song, existing)
-                    changed += ["artist", "credit"]
-                else:
-                    _rename_artist(artist, new_artist_name)
-                    song.artist = artist
+                if target is None:
+                    target = Artist.objects.create(
+                        name=new_artist_name,
+                        format_name=normalize(new_artist_name),
+                        region_id=artist.region_id,
+                    )
+                moved_from.add(song.artist_id)
+                _move_song_to_artist(song, target)
+                changed += ["artist", "credit"]
 
         # --- 曲名 ---
         new_title = post.get(f"title_{song_id}", "").strip()
@@ -2670,32 +2709,53 @@ def _missing_credits_queryset(filters):
 def _render_missing_credits(request, page_number, params, posted=None):
     filters = _missing_credits_filters(params)
     qs = _missing_credits_queryset(filters)
-    page = Paginator(qs, MISSING_CREDITS_PAGE_SIZE).get_page(page_number)
 
-    rows = []
-    for song in page.object_list:
-        if posted is not None:
-            # バリデーションエラー時は入力途中の値を戻す
-            title = posted.get(f"title_{song.id}", song.title)
-            artist_name = posted.get(f"artist_{song.id}", song.artist.name)
-            lyricist = posted.get(f"lyricist_{song.id}", "")
-            composer = posted.get(f"composer_{song.id}", "")
-            year = posted.get(f"year_{song.id}", "")
-        else:
-            title = song.title
-            artist_name = song.artist.name
-            lyricist = song.lyricist or ""
-            composer = song.composer or ""
-            year = "" if song.year is None else song.year
-        rows.append(
+    # 歌手単位でページ分けする（1人の歌手の曲がページをまたがないように）
+    artist_qs = Artist.objects.filter(pk__in=qs.values("artist_id")).order_by("name", "id")
+    page = Paginator(artist_qs, MISSING_CREDITS_PAGE_SIZE).get_page(page_number)
+    page_artists = list(page.object_list)
+
+    songs_by_artist = defaultdict(list)
+    for song in qs.filter(artist_id__in=[a.pk for a in page_artists]):
+        songs_by_artist[song.artist_id].append(song)
+
+    groups = []
+    for artist in page_artists:
+        rows = []
+        for song in songs_by_artist.get(artist.pk, []):
+            if posted is not None:
+                # バリデーションエラー時は入力途中の値を戻す
+                title = posted.get(f"title_{song.id}", song.title)
+                artist_name = posted.get(f"artist_{song.id}", artist.name)
+                lyricist = posted.get(f"lyricist_{song.id}", "")
+                composer = posted.get(f"composer_{song.id}", "")
+                year = posted.get(f"year_{song.id}", "")
+            else:
+                title = song.title
+                artist_name = artist.name
+                lyricist = song.lyricist or ""
+                composer = song.composer or ""
+                year = "" if song.year is None else song.year
+            rows.append(
+                {
+                    "song": song,
+                    "title": title,
+                    "artist_name": artist_name,
+                    "lyricist": lyricist,
+                    "composer": composer,
+                    "year": year,
+                    "google_q": f"{song.title} {song.credit.name} 作詞 作曲 リリース日",
+                }
+            )
+        groups.append(
             {
-                "song": song,
-                "title": title,
-                "artist_name": artist_name,
-                "lyricist": lyricist,
-                "composer": composer,
-                "year": year,
-                "google_q": f"{song.title} {song.credit.name} 作詞 作曲 リリース日",
+                "artist": artist,
+                "name": (
+                    posted.get(f"artist_name_{artist.pk}", artist.name)
+                    if posted is not None
+                    else artist.name
+                ),
+                "rows": rows,
             }
         )
 
@@ -2704,8 +2764,11 @@ def _render_missing_credits(request, page_number, params, posted=None):
         "songs/missing_credits.html",
         {
             "page": page,
-            "rows": rows,
-            "total": page.paginator.count,
+            "groups": groups,
+            "total": qs.count(),
+            "artist_total": page.paginator.count,
+            # 歌手名・曲名で絞り込んでいるときは最初から全部開いておく
+            "expand_all": bool(filters["artist"] or filters["title"]),
             "filters": filters,
             "regions": MusicRegion.objects.order_by("id"),
             # ページ送り・保存後のリダイレクトでフィルタを引き継ぐためのクエリ文字列
