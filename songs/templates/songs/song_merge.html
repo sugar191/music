@@ -29,7 +29,7 @@
 
 <div class="table-area merge-area">
   {% for m in messages %}
-    <p style="color:{% if m.tags == 'error' %}red{% else %}green{% endif %}">{{ m }}</p>
+    <p {% if m.tags == 'error' %}style="color:red;"{% else %}style="color:green;"{% endif %}>{{ m }}</p>
   {% endfor %}
   {% if artist %}
     <p><a href="{% url 'artist_songs' artist.id %}">{{ artist.name }} の曲一覧を開く</a></p>

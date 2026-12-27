@@ -31,7 +31,7 @@
 
 <div class="table-area" style="margin-bottom:0;">
   {% for m in messages %}
-    <p style="color:{% if m.tags == 'error' %}red{% elif m.tags == 'warning' %}darkorange{% else %}green{% endif %}">{{ m }}</p>
+    <p {% if m.tags == 'error' %}style="color:red;"{% elif m.tags == 'warning' %}style="color:darkorange;"{% else %}style="color:green;"{% endif %}>{{ m }}</p>
   {% endfor %}
 
   {# CSVインポート（保存用フォームとは別フォーム） #}

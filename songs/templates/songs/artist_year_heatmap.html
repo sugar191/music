@@ -53,7 +53,7 @@
                     data-artist="{{ a.id }}"
                     data-year="{{ y }}"
                     data-score="0"
-                    style="width:26px; height:26px; border:1px solid #eee; cursor:{% if is_own_page %}pointer{% else %}not-allowed{% endif %};">
+                    {% if is_own_page %}style="width:26px; height:26px; border:1px solid #eee; cursor:pointer;"{% else %}style="width:26px; height:26px; border:1px solid #eee; cursor:not-allowed;"{% endif %}>
                 </td>
             {% endfor %}
             </tr>
@@ -83,7 +83,7 @@
 {% block extra_js %}
   {{ block.super }}
 <script>
-  const IS_OWN_PAGE = {{ is_own_page|yesno:"true,false" }};
+  const IS_OWN_PAGE = '{{ is_own_page|yesno:"true,false" }}' === 'true';
   const PREF_MAP = JSON.parse('{{ pref_map_json|escapejs }}');
 
   function getCookie(name) {
@@ -208,7 +208,7 @@
     }
 
     const items = Array.from(dirty.values());
-    const userId = {{ selected_user.id }};
+    const userId = Number('{{ selected_user.id }}');
 
     status.textContent = '保存中…';
 
@@ -235,7 +235,7 @@
   // --- 年表に追加ボタン ---
   document.getElementById('add-artist').addEventListener('click', async () => {
     const aid = parseInt(document.getElementById('bulk-artist').value, 10);
-    const userId = {{ selected_user.id }};
+    const userId = Number('{{ selected_user.id }}');
     const status = document.getElementById('save-status');
     status.textContent = '追加中…';
 
