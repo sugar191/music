@@ -1,0 +1,82 @@
+{% extends 'base.html' %}
+{% load format_filters %}
+{% block title %}{{ work }}の曲一覧{% endblock %}
+{% block content %}
+<div class="top-bar">
+    <form method="get">
+        <select name="user" id="user" onchange="this.form.submit()">
+            {% for user in all_users %}
+                <option value="{{ user.id }}" {% if user == selected_user %}selected{% endif %}>{{ user.username }}</option>
+            {% endfor %}
+        </select>
+    </form>
+    <a href="{% url 'work_list' %}?category={{ work.category }}">作品一覧</a>
+</div>
+<div class="table-area">
+    <div>{{ work }}の曲一覧</div>
+    <table>
+        <thead>
+            <tr>
+                <th class="count-cell">順位</th>
+                <th>曲名</th>
+                <th class="pc-cell">歌手</th>
+                <th>使われ方</th>
+                <th class="pc-cell">年</th>
+                <th>点数</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for song in songs %}
+                <tr>
+                    <td class="count-cell">{{ song.rank }}</td>
+                    <td>
+                        <a href="https://www.youtube.com/results?search_query={{ song.artist.name|urlencode }}+{{ song.title|urlencode }}" target="_blank" rel="noopener noreferrer">{{ song.title }}</a>
+                        <div class="mobile-only"><a href="{% url 'artist_songs' song.artist_id %}">{{ song.artist.name }}</a></div>
+                    </td>
+                    <td class="pc-cell"><a href="{% url 'artist_songs' song.artist_id %}">{{ song.artist.name }}</a></td>
+                    <td>{% for u in song.usages %}<div>{{ u }}</div>{% endfor %}</td>
+                    <td class="pc-cell">{% if song.year %}{{ song.year|year_with_suffix }}{% endif %}</td>
+                    <td class="score-cell">
+                        {% if is_own_page %}
+                            <input type="number" step="1" min="0" max="100" value="{{ song.user_score|default_if_none:'' }}" data-song-id="{{ song.id }}" class="score-input" aria-label="{{ song.title }}の点数">
+                        {% else %}
+                            {{ song.user_score|default_if_none:"-" }}
+                        {% endif %}
+                    </td>
+                </tr>
+            {% empty %}
+                <tr><td colspan="6">曲が見つかりませんでした。</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+{{ block.super }}
+<script>
+    document.addEventListener("DOMContentLoaded", function () {
+        document.querySelectorAll(".table-area .score-input").forEach(input => {
+            input.addEventListener("change", function () {
+                showOverlay();
+                fetch("{% url 'update_rating' %}", {
+                    method: "POST",
+                    headers: { "X-CSRFToken": "{{ csrf_token }}" },
+                    body: new URLSearchParams({ song_id: this.dataset.songId, score: this.value }),
+                })
+                .then(response => response.json())
+                .then(data => {
+                    if (!data.success) alert(`保存エラー: ${data.error}`);
+                })
+                .catch(error => {
+                    alert("点数保存中にエラーが発生しました");
+                    console.error(error);
+                })
+                .finally(() => {
+                    hideOverlay();
+                });
+            });
+        });
+    });
+</script>
+{% endblock %}

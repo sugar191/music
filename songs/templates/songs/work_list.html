@@ -1,0 +1,37 @@
+{% extends 'base.html' %}
+{% block title %}作品{% endblock %}
+{% block content %}
+<div class="top-bar">
+    <form method="get">
+        <input type="search" name="q" placeholder="作品名" value="{{ q }}" onchange="this.form.submit()">
+        <select name="category" aria-label="種別" onchange="this.form.submit()">
+            <option value="">全て</option>
+            {% for code, label in work_categories %}
+                <option value="{{ code }}" {% if category == code %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+    </form>
+</div>
+<div class="table-area">
+    <table>
+        <thead>
+            <tr>
+                <th>作品</th>
+                <th>種別</th>
+                <th class="count-cell">曲数</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for work in works %}
+                <tr>
+                    <td><a href="{% url 'work_songs' work.id %}">{{ work.title }}</a></td>
+                    <td>{{ work.get_category_display }}</td>
+                    <td class="count-cell">{{ work.song_count }}</td>
+                </tr>
+            {% empty %}
+                <tr><td colspan="3">作品が見つかりませんでした。</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endblock %}

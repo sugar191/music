@@ -56,7 +56,7 @@ from .artist_merge import (
 )
 from .rank_history import artist_rank_history, song_rank_history
 from .utils import normalize
-from .views_tieup import tieups_by_song
+from .views_tieup import attach_tieups, tieups_by_song
 from .services import (
     call_artist_song_top_n,
     call_artist_insufficient_songs,
@@ -901,14 +901,14 @@ def _song_ranking_slice(selected_user, region_id, karaoke_mode, offset, limit):
     if karaoke_mode:
         # カラオケ採点分は件数が少ないため全件組み立ててから切り出す
         ranked = _karaoke_ranking(selected_user, region_id)
-        return ranked[offset : offset + limit], len(ranked)
+        return attach_tieups(ranked[offset : offset + limit]), len(ranked)
 
     # CTE 版（services.call_song_ranking）に置き換え。
     # 旧 rank_view は user_id でフィルタする前に全ユーザ分のウィンドウ計算を
     # 走らせていたため、ここでは user_id を先に絞った CTE を使う。
     songs = call_song_ranking(selected_user.id, region_id, offset=offset, limit=limit)
     total = count_song_ranking(selected_user.id, region_id)
-    return songs, total
+    return attach_tieups(songs), total
 
 
 @login_required

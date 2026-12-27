@@ -15,6 +15,7 @@
         </td>
         <td class="pc-cell">
             <a href="https://www.youtube.com/results?search_query={{ song.artist_name|urlencode }}+{{ song.song_title|urlencode }}" target="_blank" rel="noopener noreferrer">{{ song.song_title }}</a>
+            {% include "songs/partials/_song_tieups.html" %}
         </td>
         <td class="pc-cell">
             {% if song.lyricist %}
@@ -33,6 +34,7 @@
         </td>
         <td class="mobile-cell">
             {% include "songs/partials/_song_title_cell.html" with show_artist=True show_lyricist=True show_composer=True show_year=True %}
+            {% include "songs/partials/_song_tieups.html" %}
         </td>
         <td class="score-cell">
             {% if song.score %}

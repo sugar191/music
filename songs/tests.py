@@ -889,6 +889,59 @@ class TieupTestCase(TestCase):
         self.assertEqual(self.labels(self.song), ["アニメ『作品ABC』OP"])
         self.assertEqual(self.labels(moved), ["アニメ『作品ABC』ED"])
 
+    def test_song_ranking_shows_tieups(self):
+        Song.objects.filter(pk=self.song.pk).update(is_cover=False)
+        Rating.objects.create(
+            user=self.user, song=self.song, score=90, karaoke_score=90
+        )
+        self.save(note="第2期")
+        for name in ("song_ranking", "song_ranking_rows"):
+            for karaoke in ("", "1"):
+                with self.subTest(name, karaoke=karaoke):
+                    res = self.client.get(
+                        reverse(name), {"region_id": "", "karaoke": karaoke}
+                    )
+                    html = res.content.decode()
+                    if name == "song_ranking_rows":
+                        html = res.json()["html"]
+                    self.assertIn("アニメ『作品ABC』OP（第2期）", html)
+                    self.assertIn(
+                        reverse("work_songs", args=[Work.objects.get().pk]), html
+                    )
+
+    def test_work_pages(self):
+        other = self.make_song("曲B")
+        Song.objects.filter(pk=other.pk).update(is_cover=True)
+        Rating.objects.create(user=self.user, song=other, score=90)
+        self.save(note="第1期")
+        self.save(usage="insert")
+        self.save(song_id=other.pk, usage="ed")
+        self.save(category="drama", title="別作品")
+
+        url = reverse("work_list")
+        works = self.client.get(url).context["works"]
+        self.assertEqual(
+            {w.title: w.song_count for w in works}, {"作品ABC": 2, "別作品": 1}
+        )
+        for params in ({"q": "ａｂｃ"}, {"category": "anime"}):
+            works = self.client.get(url, params).context["works"]
+            self.assertEqual([w.title for w in works], ["作品ABC"])
+
+        work = Work.objects.get(title="作品ABC")
+        res = self.client.get(reverse("work_songs", args=[work.pk]))
+        self.assertEqual(
+            [(s.rank, s.title, s.usages) for s in res.context["songs"]],
+            [(1, "曲B", ["ED"]), (2, "曲A", ["OP（第1期）", "挿入歌"])],
+        )
+        viewer = User.objects.create_user("viewer", password="x")
+        res = self.client.get(
+            reverse("work_songs", args=[work.pk]), {"user": viewer.pk}
+        )
+        self.assertFalse(res.context["is_own_page"])
+        self.assertEqual(
+            self.client.get(reverse("work_songs", args=[999])).status_code, 404
+        )
+
     def test_api_and_admin(self):
         self.save(note="第2期")
         token = Token.objects.create(user=self.user)

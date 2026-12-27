@@ -321,7 +321,10 @@
             tieupList.replaceChildren();
             (tieupsBySong[tieupSongId] || []).forEach(t => {
                 const li = document.createElement("li");
-                li.append(t.label + " ");
+                const link = document.createElement("a");
+                link.href = t.work_url;
+                link.textContent = t.label;
+                li.append(link, " ");
                 [["編集", () => setTieupForm(t)], ["削除", () => deleteTieup(t)]].forEach(([text, handler]) => {
                     const btn = document.createElement("button");
                     btn.type = "button";

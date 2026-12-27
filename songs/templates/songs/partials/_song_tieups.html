@@ -1,0 +1,4 @@
+{# 曲のタイアップ。作品別の曲一覧へリンクする（song.tieups は views_tieup.attach_tieups が付ける） #}
+{% for t in song.tieups %}
+    <div class="song-meta"><a href="{{ t.work_url }}">{{ t.label }}</a></div>
+{% endfor %}
