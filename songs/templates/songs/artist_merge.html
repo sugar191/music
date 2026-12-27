@@ -8,6 +8,7 @@
   <label>正式 <input type="search" name="target" list="artist-options" value="{{ target_value }}" placeholder="残す歌手" required autocomplete="off"></label>
   <button type="submit">確認</button>
   <a href="{% url 'song_merge' %}" style="margin-left:auto;">曲の統合へ</a>
+  <a href="{% url 'creator_rename' %}">作詞・作曲の表記統一へ</a>
   <datalist id="artist-options">
     {% for label in artist_labels %}<option value="{{ label }}"></option>{% endfor %}
   </datalist>

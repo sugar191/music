@@ -696,3 +696,61 @@ class SongMergeTestCase(TestCase):
         self.assertEqual(res.status_code, 200)
         self.client.force_login(self.other)
         self.assertEqual(self.client.get(reverse("song_merge")).status_code, 302)
+
+class CreatorRenameTestCase(TestCase):
+    """作詞・作曲の表記統一（完全一致の値を書き換える）。"""
+
+    def setUp(self):
+        self.admin = User.objects.create_superuser("admin", password="x")
+        self.client.force_login(self.admin)
+        artist = Artist.objects.create(name="かぐや姫")
+        credit = artist.ensure_primary_credit()
+
+        def make(title, lyricist=None, composer=None):
+            return Song.objects.create(
+                title=title, artist=artist, credit=credit,
+                lyricist=lyricist, composer=composer,
+            )
+
+        self.a = make("神田川", lyricist="喜多条忠", composer="南こうせつ")
+        self.b = make("曲B", lyricist="喜多條忠", composer="喜多条忠")
+        self.c = make("曲C", lyricist="喜多条忠・吉田拓郎")  # 連名は対象外
+        self.url = reverse("creator_rename")
+
+    def values(self):
+        return {
+            s.title: (s.lyricist, s.composer)
+            for s in Song.objects.order_by("title")
+        }
+
+    def test_preview_then_update(self):
+        q = {"wrong": "喜多条忠", "correct": "喜多條忠", "lyricist": 1, "composer": 1}
+        res = self.client.get(self.url, q)
+        self.assertEqual(res.context["expected"], f"{self.a.pk},{self.b.pk}")
+        self.assertEqual(res.context["partial"], 1)
+        self.assertEqual(self.values()["神田川"][0], "喜多条忠")  # 確認だけでは変わらない
+
+        res = self.client.post(self.url, {**q, "expected": res.context["expected"]}, follow=True)
+        self.assertContains(res, "作詞1曲、作曲1曲")
+        self.assertEqual(
+            self.values(),
+            {
+                "神田川": ("喜多條忠", "南こうせつ"),
+                "曲B": ("喜多條忠", "喜多條忠"),
+                "曲C": ("喜多条忠・吉田拓郎", None),
+            },
+        )
+
+    def test_lyricist_only_and_stale(self):
+        q = {"wrong": "喜多条忠", "correct": "喜多條忠", "lyricist": 1}
+        expected = self.client.get(self.url, q).context["expected"]
+        self.assertEqual(expected, str(self.a.pk))
+        Song.objects.filter(pk=self.b.pk).update(lyricist="喜多条忠")
+        res = self.client.post(self.url, {**q, "expected": expected}, follow=True)
+        self.assertContains(res, "対象が変わりました")
+        self.assertEqual(self.values()["神田川"][0], "喜多条忠")
+
+    def test_page_and_errors(self):
+        self.assertEqual(self.client.get(self.url).status_code, 200)
+        res = self.client.get(self.url, {"wrong": "x", "correct": "x", "lyricist": 1})
+        self.assertContains(res, "同じです")

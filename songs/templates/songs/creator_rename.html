@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}作詞・作曲の表記統一{% endblock %}
+{% block content %}
+
+<form method="get" class="top-bar" style="position:static; gap:8px; align-items:center; flex-wrap:wrap;">
+  <label>誤表記 <input type="search" name="wrong" list="creator-options" value="{{ wrong }}" required autocomplete="off"></label>
+  <span>→</span>
+  <label>正表記 <input type="search" name="correct" list="creator-options" value="{{ correct }}" required autocomplete="off"></label>
+  {% for f, label in field_choices %}
+    <label><input type="checkbox" name="{{ f }}" value="1" {% if f in fields %}checked{% endif %}> {{ label }}</label>
+  {% endfor %}
+  <button type="submit">確認</button>
+  <a href="{% url 'song_merge' %}" style="margin-left:auto;">曲の統合へ</a>
+  <a href="{% url 'artist_merge' %}">歌手の統合へ</a>
+  <datalist id="creator-options">
+    {% for n in creator_names %}<option value="{{ n }}"></option>{% endfor %}
+  </datalist>
+</form>
+
+<div class="table-area merge-area">
+  {% for m in messages %}
+    <p style="color:{% if m.tags == 'error' %}red{% else %}green{% endif %}">{{ m }}</p>
+  {% endfor %}
+  {% if error %}<p style="color:red">{{ error }}</p>{% endif %}
+
+  {% if wrong and not error %}
+    {% if rows %}
+      <p>
+        「{{ wrong }}」と完全に一致する{{ rows|length }}曲を「{{ correct }}」に書き換えます。
+        {% if not correct_exists %}<br><span style="color:darkorange">「{{ correct }}」はまだどの曲にもありません。正表記の綴りを確認してください。</span>{% endif %}
+      </p>
+      <table>
+        <thead><tr><th>歌手</th><th>曲名</th><th>書き換える列</th></tr></thead>
+        <tbody>
+          {% for r in rows %}
+            <tr>
+              <td>{{ r.song.artist.name }}</td>
+              <td><a href="{% url 'artist_songs' r.song.artist_id %}" target="_blank" rel="noopener">{{ r.song.title }}</a></td>
+              <td>{{ r.fields|join:"・" }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <form method="post" id="rename-form">
+        {% csrf_token %}
+        <input type="hidden" name="wrong" value="{{ wrong }}">
+        <input type="hidden" name="correct" value="{{ correct }}">
+        {% for f in fields %}<input type="hidden" name="{{ f }}" value="1">{% endfor %}
+        <input type="hidden" name="expected" value="{{ expected }}">
+        <div class="bottom-bar"><button type="submit">書き換える（{{ rows|length }}曲）</button></div>
+      </form>
+    {% else %}
+      <p>「{{ wrong }}」と完全に一致する曲はありません。</p>
+    {% endif %}
+    {% if partial %}
+      <p><small>ほかに「{{ wrong }}」を含む連名などの曲が{{ partial }}曲ありますが、完全一致ではないので書き換えません。</small></p>
+    {% endif %}
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block extra_js %}
+  {{ block.super }}
+  <script>
+    (function () {
+      const form = document.getElementById("rename-form");
+      if (form) form.addEventListener("submit", (e) => {
+        if (!confirm("書き換えます。よろしいですか？")) e.preventDefault();
+      });
+    })();
+  </script>
+  <style>.merge-area { margin-top: .5rem; padding-bottom: 4rem; }</style>
+{% endblock %}

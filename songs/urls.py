@@ -39,6 +39,7 @@ from .views import (
     missing_credits_delete_view,
     artist_merge_view,
     song_merge_view,
+    creator_rename_view,
 )
 from . import views_dump
 
@@ -92,6 +93,7 @@ urlpatterns = [
     path("manage/missing-credits/delete/", missing_credits_delete_view, name="missing_credits_delete"),
     path("manage/merge-artists/", artist_merge_view, name="artist_merge"),
     path("manage/merge-songs/", song_merge_view, name="song_merge"),
+    path("manage/rename-creator/", creator_rename_view, name="creator_rename"),
     path(
         "artist_year_heatmap/",
         artist_year_heatmap_view,

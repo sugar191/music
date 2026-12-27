@@ -22,6 +22,7 @@
   {% endif %}
   <button type="submit">確認</button>
   <a href="{% url 'artist_merge' %}" style="margin-left:auto;">歌手の統合へ</a>
+  <a href="{% url 'creator_rename' %}">作詞・作曲の表記統一へ</a>
   <datalist id="artist-options">
     {% for label in artist_labels %}<option value="{{ label }}"></option>{% endfor %}
   </datalist>

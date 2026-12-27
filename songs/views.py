@@ -3149,3 +3149,102 @@ def song_merge_view(request):
             ],
         },
     )
+
+
+CREATOR_RENAME_FIELDS = (("lyricist", "作詞"), ("composer", "作曲"))
+
+
+@login_required
+@user_passes_test(_is_superuser)
+def creator_rename_view(request):
+    """
+    作詞者・作曲者の表記ゆれを直す（例: 喜多条忠 → 喜多條忠）。
+    作詞・作曲は平文なので、誤表記と完全一致する値を正表記に書き換えるだけ。
+    GET で対象の曲を確認（更新しない）、POST で実行。
+    """
+    src = request.POST if request.method == "POST" else request.GET
+    wrong = (src.get("wrong") or "").strip()
+    correct = (src.get("correct") or "").strip()
+    fields = [f for f, _label in CREATOR_RENAME_FIELDS if src.get(f)]
+    if not request.GET and request.method == "GET":
+        fields = [f for f, _label in CREATOR_RENAME_FIELDS]  # 初期表示は両方チェック
+
+    error = ""
+    if wrong or correct:
+        if not (wrong and correct):
+            error = "誤表記と正表記の両方を入力してください。"
+        elif wrong == correct:
+            error = "誤表記と正表記が同じです。"
+        elif not fields:
+            error = "作詞・作曲のどちらかを選んでください。"
+
+    targets = {}
+    if wrong and not error:
+        for f in fields:
+            targets[f] = Song.objects.filter(**{f: wrong})
+
+    if request.method == "POST" and targets and not error:
+        expected = request.POST.get("expected", "")
+        with transaction.atomic():
+            ids = sorted(
+                {pk for qs in targets.values() for pk in qs.values_list("pk", flat=True)}
+            )
+            # 確認画面の後に対象が変わっていたら実行しない
+            if expected != ",".join(map(str, ids)):
+                messages.error(
+                    request, "確認画面を開いた後に対象が変わりました。確認し直してください。"
+                )
+            else:
+                done = [
+                    f"{label}{targets[f].update(**{f: correct})}曲"
+                    for f, label in CREATOR_RENAME_FIELDS
+                    if f in targets
+                ]
+                messages.success(
+                    request, f"「{wrong}」を「{correct}」に書き換えました（{'、'.join(done)}）。"
+                )
+                return redirect("creator_rename")
+        params = urlencode({"wrong": wrong, "correct": correct, **{f: 1 for f in fields}})
+        return redirect(f"{reverse('creator_rename')}?{params}")
+
+    rows = []
+    if targets:
+        hit = {}
+        for f, qs in targets.items():
+            for song in qs.select_related("artist"):
+                hit.setdefault(song.pk, [song, []])[1].append(f)
+        rows = sorted(hit.values(), key=lambda r: (r[0].artist.name, r[0].title))
+
+    # 部分一致（「喜多条忠・吉田拓郎」のような連名）は書き換えない。気づけるよう件数だけ出す
+    partial = 0
+    if wrong and not error:
+        q = Q()
+        for f in fields:
+            q |= Q(**{f"{f}__contains": wrong}) & ~Q(**{f: wrong})
+        partial = Song.objects.filter(q).count()
+
+    names = set(
+        Song.objects.exclude(lyricist__isnull=True).values_list("lyricist", flat=True)
+    ) | set(
+        Song.objects.exclude(composer__isnull=True).values_list("composer", flat=True)
+    )
+    return render(
+        request,
+        "songs/creator_rename.html",
+        {
+            "wrong": wrong,
+            "correct": correct,
+            "fields": fields,
+            "field_choices": CREATOR_RENAME_FIELDS,
+            "error": error,
+            "rows": [
+                {"song": s, "fields": [dict(CREATOR_RENAME_FIELDS)[f] for f in fs]}
+                for s, fs in rows
+            ],
+            "expected": ",".join(str(s.pk) for s, _fs in sorted(rows, key=lambda r: r[0].pk)),
+            "partial": partial,
+            "creator_names": sorted(n for n in names if n),
+            "correct_exists": bool(correct)
+            and Song.objects.filter(Q(lyricist=correct) | Q(composer=correct)).exists(),
+        },
+    )
