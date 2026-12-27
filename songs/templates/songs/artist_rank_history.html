@@ -1,0 +1,459 @@
+{% extends "base.html" %}
+{% block title %}歌手ランク推移{% endblock %}
+{% block content %}
+    {% include "songs/partials/_rank_history_style.html" %}
+    <style>
+        #rh-search { width: 180px; font-size: 1rem; padding: 5px 8px; }
+        .rh-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; min-height: 28px; align-items: center; }
+        .rh-chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid #ccc; border-radius: 999px; background: #fff; color: #333; padding: 3px 10px; font-size: 0.9rem; cursor: pointer; }
+        .rh-chip i { width: 14px; height: 3px; border-radius: 2px; }
+        .rh-hint, .rh-note { color: #666; font-size: 0.85rem; }
+        .rh-note { margin: 4px 0 12px; }
+        .rh-plot { position: relative; max-width: 1100px; }
+        .rh-plot svg { display: block; width: 100%; touch-action: pan-y; cursor: pointer; }
+        .rh-plot text { font-family: inherit; font-size: 12px; fill: #666; }
+        .rh-plot text.name { fill: #191919; font-weight: bold; cursor: pointer; }
+        .rh-tip { position: absolute; top: 0; left: 0; pointer-events: none; background: #fff; border: 1px solid #bbb; border-radius: 6px; box-shadow: 0 2px 8px rgba(0,0,0,.15); padding: 6px 10px; font-size: 0.85rem; color: #333; white-space: nowrap; z-index: 5; }
+        .rh-tip-date { color: #666; margin-bottom: 2px; }
+        .rh-tip-row { display: flex; align-items: center; gap: 6px; line-height: 1.5; }
+        .rh-tip-row i { flex: none; width: 14px; height: 3px; border-radius: 2px; }
+        .rh-tip-row b { font-variant-numeric: tabular-nums; }
+        .rh-tip-row.near { border-bottom: 1px solid #ddd; padding-bottom: 3px; margin-bottom: 3px; }
+    </style>
+
+    <div class="top-bar">
+        <form method="get" id="rh-form">
+            <select name="top_n" title="集計する曲数" onchange="this.form.submit()">
+                {% for n in ranking_options %}
+                    <option value="{{ n }}" {% if top_n == n %}selected{% endif %}>TOP{{ n }}</option>
+                {% endfor %}
+            </select>
+            <select name="region_id" title="地域" onchange="this.form.submit()">
+                <option value="" {% if not region_id %}selected{% endif %}>全て</option>
+                {% for r in regions %}
+                    <option value="{{ r.id }}" {% if r.id|stringformat:"s" == region_id %}selected{% endif %}>{{ r.name }}</option>
+                {% endfor %}
+            </select>
+            <select name="user" title="ユーザー" onchange="this.form.submit()">
+                {% for u in all_users %}
+                    <option value="{{ u.id }}" {% if u == selected_user %}selected{% endif %}>{{ u.username }}</option>
+                {% endfor %}
+            </select>
+            <select name="unit" title="集計の単位" onchange="this.form.submit()">
+                <option value="month" {% if unit == "month" %}selected{% endif %}>月</option>
+                <option value="year" {% if unit == "year" %}selected{% endif %}>年</option>
+            </select>
+            {# 読み込み直さずに画面側で切り替える #}
+            <select name="metric" id="rh-metric" title="表示する値">
+                <option value="ranks">順位</option>
+                <option value="totals" {% if request.GET.metric == "totals" %}selected{% endif %}>合計</option>
+            </select>
+            {# 強調する歌手。TOPや地域を変えて読み込み直しても引き継ぐ #}
+            <input type="hidden" name="sel">
+        </form>
+    </div>
+
+    <div class="rh">
+        {% if history.artists %}
+            <div class="rh-table" id="rh-table"></div>
+            <input type="text" id="rh-search" list="rh-names" placeholder="歌手名で強調" autocomplete="off">
+            <datalist id="rh-names"></datalist>
+            <div class="rh-chips" id="rh-chips"></div>
+            <div class="rh-plot" id="rh-plot"><div class="rh-tip" id="rh-tip" hidden></div></div>
+            <div class="rh-note" id="rh-note"></div>
+            {{ history|json_script:"rh-data" }}
+        {% else %}
+            <p>表示できる履歴がありません。TOP{{ top_n }}の対象になるのは、好み度を付けた曲が{{ top_n }}曲以上ある歌手です。</p>
+        {% endif %}
+    </div>
+
+    {% if history.artists %}
+    <script>
+    (function () {
+        const data = JSON.parse(document.getElementById("rh-data").textContent);
+        const SONGS_URL = "{% url 'artist_songs' 0 %}";
+        const byId = new Map(data.artists.map((a) => [a.id, a]));
+        const last = data.dates.length - 1;
+
+        // 強調色。隣り合う色が色覚によらず見分けられる順に並べてある。
+        // 9組目以降は見分けがつかなくなるので増やさない
+        const COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
+        const DEFAULT_SELECTED = 5;
+
+        const $ = (id) => document.getElementById(id);
+        const plot = $("rh-plot"), tip = $("rh-tip"), form = $("rh-form");
+
+        // ---- 状態（URLにも残す）
+        const params = new URLSearchParams(location.search);
+        const state = {
+            metric: params.get("metric") === "totals" ? "totals" : "ranks",
+            slots: new Array(COLORS.length).fill(null), // 色ごとの歌手ID。外すまで色は変わらない
+        };
+        // sel が空なら全部外した状態。地域を変えて1組も残らないときは初期値に戻す
+        const kept = (params.get("sel") || "").split(",").map(Number).filter((id) => byId.has(id));
+        const initial = params.get("sel") === "" || kept.length
+            ? kept
+            : data.artists.slice(0, DEFAULT_SELECTED).map((a) => a.id);
+        // 強調する歌手を自分で選んだか
+        state.custom = params.get("sel") === "" || kept.length > 0;
+        [...new Set(initial)].slice(0, COLORS.length).forEach((id, i) => { state.slots[i] = id; });
+
+        const colorOf = (id) => {
+            const i = state.slots.indexOf(id);
+            return i < 0 ? null : COLORS[i];
+        };
+
+        function saveState() {
+            form.metric.value = state.metric;
+            // 初期値のままなら引き継がず、切り替えた先の上位を強調する
+            form.sel.disabled = !state.custom;
+            form.sel.value = state.slots.filter((id) => id !== null).join(",");
+            const q = new URLSearchParams(location.search);
+            q.set("metric", state.metric);
+            if (state.custom) q.set("sel", form.sel.value); else q.delete("sel");
+            history.replaceState(null, "", "?" + q.toString());
+        }
+
+        function toggle(id) {
+            const i = state.slots.indexOf(id);
+            if (i >= 0) {
+                state.slots[i] = null;
+            } else {
+                const free = state.slots.indexOf(null);
+                if (free < 0) {
+                    alert("強調できるのは" + COLORS.length + "組までです。どれかを外してください。");
+                    return;
+                }
+                state.slots[free] = id;
+            }
+            state.custom = true;
+            update();
+        }
+
+        // ---- 部品
+        function svg(tag, attrs, parent) {
+            const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+            for (const k in attrs) el.setAttribute(k, attrs[k]);
+            if (parent) parent.appendChild(el);
+            return el;
+        }
+        function html(tag, cls, text, parent) {
+            const el = document.createElement(tag);
+            if (cls) el.className = cls;
+            if (text !== undefined && text !== null) el.textContent = text;
+            if (parent) parent.appendChild(el);
+            return el;
+        }
+        const longDate = (s) => s.split("-").map(Number).join("/");
+        // 軸と列の見出し。月は YY/MM、年は 'YY
+        const YEARLY = "{{ unit }}" === "year";
+        const periodLabel = (s) => (YEARLY ? "'" + s.slice(2, 4) : s.slice(2, 7).replace("-", "/"));
+        // 全角を2、半角を1と数えて切り詰める
+        function shorten(text, max) {
+            let w = 0, out = "";
+            for (const ch of text) {
+                w += ch.charCodeAt(0) > 255 ? 2 : 1;
+                if (w > max) return out + "…";
+                out += ch;
+            }
+            return out;
+        }
+        function niceStep(span, count) {
+            const raw = Math.max(1, span / count);
+            const p = Math.pow(10, Math.floor(Math.log10(raw)));
+            return [1, 2, 5, 10].map((m) => m * p).find((s) => s >= raw);
+        }
+
+        // ---- グラフ
+        let view = null; // 直近に描いた座標（マウス操作で使う）
+
+        function draw() {
+            const old = plot.querySelector("svg");
+            if (old) old.remove();
+
+            const width = plot.clientWidth;
+            if (!width) return;
+            const narrow = width < 600;
+            const isRank = state.metric === "ranks";
+            const values = data.artists.flatMap((a) => a[state.metric]).filter((v) => v !== null);
+
+            // 縦軸の範囲
+            let lo = Math.min(...values), hi = Math.max(...values);
+            const plotH = narrow ? 440 : 560;
+            const m = { top: 14, right: narrow ? 112 : 190, bottom: 30, left: 48 };
+            const height = plotH + m.top + m.bottom;
+            const bottom = m.top + plotH;
+
+            const pad = Math.min(24, (width - m.left - m.right) / 8);
+            const x0 = m.left + pad, x1 = width - m.right - 8;
+            const xs = data.dates.map((_, i) => (last ? x0 + ((x1 - x0) * i) / last : (x0 + x1) / 2));
+
+            if (!isRank) {
+                const margin = Math.max(1, (hi - lo) * 0.04);
+                lo -= margin; hi += margin;
+            }
+            const span = hi - lo || 1;
+            // 順位は1位が上、合計点は多いほど上
+            const y = (v) => m.top + ((isRank ? v - lo : hi - v) / span) * plotH;
+
+            const root = svg("svg", { viewBox: `0 0 ${width} ${height}`, height, role: "img",
+                "aria-label": `歌手ランキングの推移（${isRank ? "順位" : "合計点"}）。数値は上の表で確認できます。` });
+
+            // 記録の無い期間
+            data.breaks.forEach((b, i) => {
+                if (!b) return;
+                const gap = xs[i] - xs[i - 1];
+                const left = xs[i - 1] + gap * 0.2, w = gap * 0.6;
+                svg("rect", { x: left, y: m.top, width: w, height: plotH, fill: "#f3f3f3" }, root);
+                if (w >= 52) {
+                    svg("text", { x: left + w / 2, y: m.top + plotH / 2, "text-anchor": "middle" }, root)
+                        .textContent = "記録なし";
+                }
+            });
+
+            // 横線と縦軸の目盛り
+            const ticks = [];
+            if (isRank) {
+                const step = niceStep(hi, 8);
+                ticks.push(1);
+                for (let v = step; v <= hi; v += step) if (v > 1) ticks.push(v);
+            } else {
+                const step = niceStep(hi - lo, 7);
+                for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) ticks.push(v);
+            }
+            const tickRow = (ty, label) => {
+                svg("line", { x1: m.left, x2: x1, y1: ty, y2: ty, stroke: "#e8e8e8" }, root);
+                svg("text", { x: m.left - 6, y: ty + 4, "text-anchor": "end" }, root).textContent = label;
+            };
+            ticks.forEach((v) => tickRow(y(v), isRank ? v + "位" : v));
+
+            // 日付。詰まるときは最新から一定間隔で間引く
+            const every = last ? Math.ceil(54 / ((x1 - x0) / last)) : 1;
+            data.dates.forEach((d, i) => {
+                if ((last - i) % every) return;
+                svg("text", { x: xs[i], y: bottom + 20, "text-anchor": "middle" }, root).textContent = periodLabel(d);
+            });
+
+            const cross = svg("line", { y1: m.top, y2: bottom, stroke: "#999", visibility: "hidden" }, root);
+
+            // 線。強調した歌手を後から描いて手前に出す
+            const lines = data.artists.map((a) => ({
+                a, color: colorOf(a.id),
+                pts: a[state.metric].map((v, i) => (v === null ? null : [xs[i], y(v)])),
+            }));
+            function drawLine(line, color, strong, parent) {
+                let d = "", pen = false;
+                line.pts.forEach((p, i) => {
+                    if (!p || data.breaks[i]) pen = false;
+                    if (!p) return;
+                    d += (pen ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1);
+                    pen = true;
+                });
+                svg("path", { d, fill: "none", stroke: color, "stroke-width": strong ? 2 : 1.5,
+                    "stroke-linejoin": "round", "stroke-linecap": "round" }, parent);
+                line.pts.forEach((p) => {
+                    if (!p) return;
+                    svg("circle", strong
+                        ? { cx: p[0], cy: p[1], r: 3, fill: color, stroke: "#fff", "stroke-width": 0.5 }
+                        : { cx: p[0], cy: p[1], r: 1.5, fill: color }, parent);
+                });
+            }
+            const back = svg("g", { opacity: 0.75 }, root);
+            lines.filter((l) => !l.color).forEach((l) => drawLine(l, "#c4c4c4", false, back));
+            const hover = svg("g", {}, root);
+            lines.filter((l) => l.color).forEach((l) => drawLine(l, l.color, true, root));
+
+            // 右端の歌手名。全員ぶんは重なるので、強調した歌手だけ
+            const GAP = 14;
+            const labels = lines
+                .filter((l) => l.color)
+                .map((l) => ({ l, from: l.pts[last][1], y: l.pts[last][1] }))
+                .sort((p, q) => p.y - q.y);
+            labels.forEach((b, i) => { if (i) b.y = Math.max(b.y, labels[i - 1].y + GAP); });
+            for (let i = labels.length - 1; i >= 0; i--) {
+                const max = i === labels.length - 1 ? bottom : labels[i + 1].y - GAP;
+                labels[i].y = Math.min(labels[i].y, max);
+            }
+            labels.forEach((b) => {
+                const id = b.l.a.id;
+                svg("line", { x1: xs[last] + 6, y1: b.from, x2: x1 + 14, y2: b.y,
+                    stroke: b.l.color, "stroke-width": 1.5 }, root);
+                const t = svg("text", { x: x1 + 18, y: b.y + 4, class: "name" }, root);
+                const value = b.l.a[state.metric][last];
+                t.textContent = value + " " + shorten(b.l.a.name, narrow ? 11 : 22);
+                svg("title", {}, t).textContent = b.l.a.name;
+                t.addEventListener("click", (e) => { e.stopPropagation(); toggle(id); });
+            });
+
+            plot.appendChild(root);
+            view = { root, xs, lines, cross, hover, drawLine, width, x1, top: m.top, bottom };
+
+            const notes = ["線や歌手名を押すと、強調のオン・オフができます。"];
+            if (data.breaks.some(Boolean)) notes.push("灰色の帯は記録が無い期間です。");
+            notes.push("点が無い時点は、好み度を付けた曲が" + form.top_n.value + "曲に足りず対象外です。");
+            $("rh-note").textContent = notes.join(" ");
+        }
+
+        // ---- マウス・タッチ
+        // 押した場所に一番近い線。離れすぎていたら null
+        function nearestLine(px, py) {
+            let best = null, bestDist = 24;
+            view.lines.forEach((l) => {
+                l.pts.forEach((p, i) => {
+                    if (!p) return;
+                    let dist = Math.hypot(p[0] - px, p[1] - py);
+                    const q = l.pts[i + 1];
+                    if (q && !data.breaks[i + 1] && px > p[0] && px < q[0]) {
+                        const r = (px - p[0]) / (q[0] - p[0]);
+                        const slope = (q[1] - p[1]) / (q[0] - p[0]);
+                        dist = Math.min(dist, Math.abs(p[1] + (q[1] - p[1]) * r - py) / Math.hypot(1, slope));
+                    }
+                    if (dist < bestDist) { best = l; bestDist = dist; }
+                });
+            });
+            return best;
+        }
+        const position = (e) => {
+            const r = view.root.getBoundingClientRect();
+            return [e.clientX - r.left, e.clientY - r.top];
+        };
+
+        function tipRow(l, i, near) {
+            const row = html("div", "rh-tip-row" + (near ? " near" : ""), null, tip);
+            html("i", "", null, row).style.background = l.color || "#555";
+            const rank = l.a.ranks[i];
+            html("b", "", rank === null ? "対象外" : rank + "位", row);
+            html("span", "", shorten(l.a.name, 24), row);
+            if (rank !== null) html("span", "rh-hint", l.a.totals[i] + "点", row);
+        }
+        function hideTip() {
+            tip.hidden = true;
+            if (!view) return;
+            view.cross.setAttribute("visibility", "hidden");
+            view.hover.textContent = "";
+        }
+        function onMove(e) {
+            if (!view) return;
+            const [px, py] = position(e);
+            if (px > view.x1 + 12) { hideTip(); return; }
+
+            let i = 0;
+            view.xs.forEach((x, k) => { if (Math.abs(x - px) < Math.abs(view.xs[i] - px)) i = k; });
+            view.cross.setAttribute("x1", view.xs[i]);
+            view.cross.setAttribute("x2", view.xs[i]);
+            view.cross.setAttribute("visibility", "visible");
+
+            const near = nearestLine(px, py);
+            view.hover.textContent = "";
+            if (near && !near.color) view.drawLine(near, "#555", true, view.hover);
+
+            tip.textContent = "";
+            html("div", "rh-tip-date", periodLabel(data.dates[i]) + "（" + longDate(data.dates[i]) + " 時点）", tip);
+            if (near) tipRow(near, i, true);
+            view.lines
+                .filter((l) => l.color && l !== near)
+                .sort((p, q) => (p.a.ranks[i] ?? Infinity) - (q.a.ranks[i] ?? Infinity))
+                .forEach((l) => tipRow(l, i, false));
+            tip.hidden = false;
+
+            const w = tip.offsetWidth, h = tip.offsetHeight;
+            let left = view.xs[i] + 14;
+            if (left + w > view.width) left = view.xs[i] - w - 14;
+            tip.style.left = Math.max(0, Math.min(left, view.width - w)) + "px";
+            tip.style.top = Math.max(0, Math.min(py - h / 2, view.bottom - h)) + "px";
+        }
+        plot.addEventListener("pointermove", onMove);
+        plot.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") hideTip(); });
+        plot.addEventListener("click", (e) => {
+            if (!view) return;
+            const [px, py] = position(e);
+            const near = px <= view.x1 + 12 ? nearestLine(px, py) : null;
+            if (near) toggle(near.a.id);
+            onMove(e);
+        });
+        document.addEventListener("click", (e) => { if (!plot.contains(e.target)) hideTip(); });
+
+        // ---- 強調中の歌手・表
+        function drawChips() {
+            const box = $("rh-chips");
+            box.textContent = "";
+            state.slots.forEach((id, i) => {
+                if (id === null) return;
+                const chip = html("button", "rh-chip", null, box);
+                chip.type = "button";
+                chip.title = "強調を外す";
+                html("i", "", null, chip).style.background = COLORS[i];
+                html("span", "", byId.get(id).name, chip);
+                html("span", "", "×", chip);
+                chip.addEventListener("click", () => toggle(id));
+            });
+            if (!box.childElementCount) html("span", "rh-hint", "線を押すか、歌手名で探すと色が付きます。", box);
+        }
+
+        function drawTable() {
+            const box = $("rh-table");
+            box.textContent = "";
+            const table = html("table", "", null, box);
+            const head = html("tr", "", null, html("thead", "", null, table));
+            html("th", "", "歌手", head);
+            data.dates.forEach((d) => { html("th", "", periodLabel(d), head).title = longDate(d) + " 時点"; });
+            const body = html("tbody", "", null, table);
+            data.artists.forEach((a) => {
+                const tr = html("tr", "", null, body);
+                const link = html("a", "", a.name, html("td", "", null, tr));
+                link.title = a.name;
+                link.href = SONGS_URL.replace("/0/", "/" + a.id + "/");
+                a[state.metric].forEach((v) => html("td", "", v === null ? "-" : v, tr));
+            });
+            box.scrollLeft = box.scrollWidth; // 列が入りきらないときは最新側を見せる
+        }
+
+        function update() {
+            hideTip();
+            saveState();
+            drawChips();
+            draw();
+        }
+
+        $("rh-metric").addEventListener("change", (e) => {
+            state.metric = e.target.value;
+            drawTable();
+            update();
+        });
+
+        // 歌手名の検索。候補から選ぶか、入力してEnter
+        const search = $("rh-search");
+        data.artists.forEach((a) => { html("option", "", null, $("rh-names")).value = a.name; });
+        function pick(allowPartial) {
+            const q = search.value.trim().toLowerCase();
+            if (!q) return;
+            const hit = data.artists.find((a) => a.name.toLowerCase() === q)
+                || (allowPartial && data.artists.find((a) => a.name.toLowerCase().includes(q)));
+            if (!hit) {
+                if (allowPartial) alert("「" + search.value.trim() + "」は、TOP" + form.top_n.value + "の対象の歌手に見つかりません。");
+                return;
+            }
+            search.value = "";
+            if (!colorOf(hit.id)) toggle(hit.id);
+        }
+        search.addEventListener("input", (e) => {
+            // 候補から選んだときだけ確定する（打っている途中の一致では確定しない）
+            if (!e.inputType || e.inputType === "insertReplacementText") pick(false);
+        });
+        search.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); pick(true); }
+        });
+
+        let drawnWidth = 0;
+        new ResizeObserver(() => {
+            if (plot.clientWidth === drawnWidth) return;
+            drawnWidth = plot.clientWidth;
+            hideTip();
+            draw();
+        }).observe(plot);
+        drawTable();
+        update();
+    })();
+    </script>
+    {% endif %}
+{% endblock %}

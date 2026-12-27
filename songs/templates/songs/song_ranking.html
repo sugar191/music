@@ -67,6 +67,7 @@
             <h3>点数を入力</h3>
             <input type="number" id="scoreInput" min="0" max="100" class="score-input">
             <button id="saveScoreBtn">保存</button>
+            {% include "songs/partials/_score_history.html" %}
         </div>
     </div>
 {% endblock %}

@@ -1,0 +1,20 @@
+{# 歌手ランク推移・曲ランク推移で共通の見た目（上のプルダウンと表） #}
+<style>
+    .rh { margin-top: 5vh; padding-top: 0.5rem; }
+    /* 列が画面に入りきらないときだけ、歌手名を残して横にスクロールさせる */
+    .rh-table { overflow-x: auto; width: fit-content; max-width: 100%; margin-bottom: 20px; border: 1px solid #ccc; }
+    .rh-table table { width: auto; max-width: none; border-collapse: separate; border-spacing: 0; }
+    .rh-table th, .rh-table td { white-space: nowrap; border-width: 0 1px 1px 0; }
+    .rh-table tbody tr:nth-child(odd) { background-color: #fff; }
+    .rh-table tbody tr:hover { background-color: gainsboro; }
+    .rh-table td:first-child, .rh-table th:first-child { position: sticky; left: 0; z-index: 1; background: inherit; max-width: min(320px, 45vw); overflow: hidden; text-overflow: ellipsis; }
+    .rh-table th:first-child { background: lightblue; }
+    .rh-table td + td, .rh-table th + th { text-align: right; font-variant-numeric: tabular-nums; }
+    /* スマホではプルダウンを1段に収める（2段になると表の先頭に被る） */
+    @media screen and (max-width: 767px) {
+        #rh-form { display: flex; gap: 4px; width: 100%; }
+        #rh-form select { min-width: 0; }
+        #rh-form select[name="user"], #rh-form select[name="region_id"] { flex: 0 1 auto; }
+        #rh-form select[name="top_n"], #rh-form select[name="unit"], #rh-form select[name="metric"] { flex: none; }
+    }
+</style>

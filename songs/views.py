@@ -35,6 +35,7 @@ from .models import (
     ArtistCredit,
     Song,
     Rating,
+    RatingHistory,
     MusicRegion,
     ArtistYearPreference,
     UserProfile,
@@ -49,6 +50,7 @@ from .artist_merge import (
     build_plan,
     merge_artists,
 )
+from .rank_history import artist_rank_history, song_rank_history
 from .utils import normalize
 from .services import (
     call_artist_song_top_n,
@@ -803,6 +805,45 @@ def artist_rank_matrix_view(request):
     )
 
 
+@login_required
+def artist_rank_history_view(request):
+    """
+    歌手ランキング（TOP N）の推移。月ごと / 年ごとの表とグラフ。
+    順位/合計点と、グラフで強調する歌手は画面側で切り替える。
+    """
+    region_id, selected_user, top_n, _karaoke, options = _resolve_ranking_params(
+        request
+    )
+    unit = "year" if request.GET.get("unit") == "year" else "month"
+    result = artist_rank_history(selected_user.id, top_n, region_id, unit=unit)
+    return render(
+        request,
+        "songs/artist_rank_history.html",
+        {
+            "ranking_options": options,
+            "top_n": top_n,
+            "regions": MusicRegion.objects.all(),
+            "region_id": region_id,
+            "all_users": User.objects.filter(is_active=True).order_by("username"),
+            "selected_user": selected_user,
+            "unit": unit,
+            "history": {
+                "dates": [d.isoformat() for d in result["dates"]],
+                "breaks": result["breaks"],
+                "artists": [
+                    {
+                        "id": a["artist_id"],
+                        "name": a["artist_name"],
+                        "ranks": a["ranks"],
+                        "totals": a["totals"],
+                    }
+                    for a in result["artists"]
+                ],
+            },
+        },
+    )
+
+
 # 全曲TOPの1回あたり表示件数。全件を一度に返すとHTMLが十数MBになるため分割する。
 SONG_RANKING_PAGE_SIZE = 200
 
@@ -931,6 +972,83 @@ def song_ranking_rows_view(request):
     )
 
 
+def _song_rank_history_page(request, offset):
+    """
+    曲ランク推移の1ページぶん。初回表示と「もっと見る」で共用する。
+    changed=1 のときは、表示する列の中で点数が変わった曲だけに絞る。
+    artist=ID のときは、その歌手の曲だけで順位を付ける（地域は見ない）。
+    """
+    region_id, selected_user = _resolve_region_and_user(request)
+    artist = None
+    if request.GET.get("artist", "").isdecimal():
+        artist = get_object_or_404(Artist, pk=request.GET["artist"])
+        region_id = None
+    unit = "year" if request.GET.get("unit") == "year" else "month"
+    changed_only = request.GET.get("changed") == "1"
+
+    dates, songs = song_rank_history(
+        selected_user.id, region_id, unit=unit, artist_id=artist and artist.id
+    )
+    if changed_only:
+        songs = [s for s in songs if len(set(s["scores"]) - {None}) > 1]
+    total = len(songs)
+    page = songs[offset : offset + SONG_RANKING_PAGE_SIZE]
+
+    # 曲名と歌手名は、表示するぶんだけ取る
+    info = Song.objects.select_related("artist").in_bulk([s["song_id"] for s in page])
+    rows = [
+        {
+            "song": info[s["song_id"]],
+            "cells": [
+                {"rank": rank, "score": score}
+                for rank, score in zip(s["ranks"], s["scores"])
+            ],
+        }
+        for s in page
+    ]
+    loaded = offset + len(rows)
+    return {
+        "region_id": region_id,
+        "artist": artist,
+        "selected_user": selected_user,
+        "unit": unit,
+        "changed_only": changed_only,
+        "dates": dates,
+        "rows": rows,
+        "total_count": total,
+        "loaded_count": loaded,
+        "remaining_count": max(total - loaded, 0),
+    }
+
+
+@login_required
+def song_rank_history_view(request):
+    """曲ランキングの推移。月ごと / 年ごとの表。"""
+    context = _song_rank_history_page(request, 0)
+    context["regions"] = MusicRegion.objects.all()
+    context["all_users"] = User.objects.filter(is_active=True).order_by("username")
+    return render(request, "songs/song_rank_history.html", context)
+
+
+@login_required
+def song_rank_history_rows_view(request):
+    """「もっと見る」用。続きの行をHTML断片として返す。"""
+    try:
+        offset = max(int(request.GET.get("offset", 0)), 0)
+    except ValueError:
+        offset = 0
+    context = _song_rank_history_page(request, offset)
+    return JsonResponse(
+        {
+            "html": render_to_string(
+                "songs/partials/_song_rank_history_rows.html", context, request=request
+            ),
+            "loaded_count": context["loaded_count"],
+            "remaining_count": context["remaining_count"],
+        }
+    )
+
+
 # 採点
 @login_required
 def song_list_view(request):
@@ -1013,6 +1131,17 @@ def artist_song_list_view(request, artist_id):
         .order_by("is_cover", "-user_score", Lower("title"))
     )
 
+    # 点数が変わったことのある曲。履歴のアイコンを出す
+    changed_song_ids = set(
+        RatingHistory.objects.filter(
+            user=selected_user, song__artist=artist, score__isnull=False
+        )
+        .values("song_id")
+        .annotate(n=Count("score", distinct=True))
+        .filter(n__gt=1)
+        .values_list("song_id", flat=True)
+    )
+
     # 同点は同順位、次は飛ばす（1,1,3…）。
     # prev_score は「未評価(None)の曲が先頭に来ても正しく1位から始まる」よう
     # スコアとして絶対に一致しないセンチネルで初期化する。
@@ -1042,6 +1171,7 @@ def artist_song_list_view(request, artist_id):
                 "rank": current_rank,
                 "user_score": song.user_score,
                 "user_karaoke_score": song.user_karaoke_score,
+                "has_history": song.id in changed_song_ids,
             }
         )
 
@@ -1209,6 +1339,34 @@ def update_rating_view(request):
         rating.save(update_fields=["score", "updated_at"])
 
     return JsonResponse({"success": True, "score": rating.score})
+
+
+@login_required
+def song_rating_history_view(request):
+    """
+    ポップアップ用。1曲の好み度の履歴を新しい順に全部返す。
+    user を指定しなければログインユーザー本人のもの。
+    """
+    try:
+        song_id = int(request.GET.get("song_id", ""))
+    except ValueError:
+        return JsonResponse({"error": "song_id が不正です"}, status=400)
+    user = request.user
+    if request.GET.get("user", "").isdecimal():
+        user = get_object_or_404(User, pk=request.GET["user"], is_active=True)
+
+    rows = (
+        RatingHistory.objects.filter(user=user, song_id=song_id)
+        .order_by("-date")
+        .values_list("date", "score")
+    )
+    return JsonResponse(
+        {
+            "history": [
+                {"date": f"{d:%Y/%m/%d}", "score": score} for d, score in rows
+            ]
+        }
+    )
 
 
 # カラオケ採点（0〜100、小数3桁）の更新。CSRF については update_rating_view と同じ。

@@ -11,6 +11,10 @@
     .mobile-karaoke-switch { align-items: center; gap: 4px; margin-left: 8px; cursor: pointer; user-select: none; }
     .mobile-karaoke-switch input { margin: 0; }
     .mobile-karaoke-switch.on { background: #e6f0ff; border-radius: 4px; padding: 2px 6px; }
+    td.score-col { white-space: nowrap; }
+    .history-btn { border: none; background: none; padding: 4px 2px; font-size: 1rem; color: #257de0; cursor: pointer; vertical-align: middle; }
+    /* アイコンが無い行も幅は取っておき、点数欄の位置を揃える */
+    .history-btn[hidden] { display: inline-block; visibility: hidden; }
 </style>
 <!-- ユーザー選択プルダウン -->
 <div class="top-bar">
@@ -25,6 +29,7 @@
     </form>
     <a href="{% url 'bulk_add_songs' %}?artist_id={{ artist.id }}">曲追加</a>
     <a href="#" id="open-add-credit-link" style="margin-left: 10px">名義追加</a>
+    <a href="{% url 'song_rank_history' %}?artist={{ artist.id }}&amp;user={{ selected_user.id }}" style="margin-left: 10px">推移</a>
     <label class="mobile-only mobile-karaoke-switch" title="ONで🎤採点列、OFFで点数列を表示">
         <input type="checkbox" id="mobile-karaoke-switch">
         🎤
@@ -89,6 +94,8 @@
                             -
                         {% endif %}
                     {% endif %}
+                    {# 点数が変わったことのある曲だけ #}
+                    <button type="button" class="history-btn" data-song-id="{{ song.song_id }}" title="採点の履歴" aria-label="採点の履歴" {% if not entry.has_history %}hidden{% endif %}><i class="fa-solid fa-clock-rotate-left"></i></button>
                 </td>
                 <td class="score-cell karaoke-col">
                     {% if is_own_page %}
@@ -158,6 +165,14 @@
         {% endfor %}
     </datalist>
 </div>
+<!-- 採点の履歴 -->
+<div id="historyModal" class="modal" style="display:none;">
+    <div class="modal-content">
+        <span class="close" id="historyClose">&times;</span>
+        <h3 id="historyTitle"></h3>
+        {% include "songs/partials/_score_history.html" %}
+    </div>
+</div>
 <!-- 名義追加モーダル -->
 <div id="addCreditModal" class="modal" style="display:none;">
     <div class="modal-content">
@@ -197,6 +212,30 @@
             if (row) row.dataset[key] = (value === null || value === undefined) ? "" : value;
         }
 
+        // 採点の履歴
+        const historyModal = document.getElementById("historyModal");
+        const historyUserId = "{{ selected_user.id }}";
+        document.querySelectorAll(".history-btn").forEach(btn => {
+            btn.addEventListener("click", function () {
+                document.getElementById("historyTitle").textContent = this.closest("tr").dataset.title;
+                loadScoreHistory(this.dataset.songId, historyUserId);
+                historyModal.style.display = "block";
+            });
+        });
+        document.getElementById("historyClose").addEventListener("click", () => { historyModal.style.display = "none"; });
+        window.addEventListener("click", (e) => { if (e.target === historyModal) historyModal.style.display = "none"; });
+
+        // 点数を保存した後、変化のある曲になっていればアイコンを出す
+        function refreshHistoryButton(songId) {
+            fetch("{% url 'song_rating_history' %}?song_id=" + encodeURIComponent(songId))
+                .then(r => r.json())
+                .then(d => {
+                    const scores = new Set(d.history.map(h => h.score).filter(s => s !== null));
+                    document.querySelector(`.history-btn[data-song-id="${songId}"]`).hidden = scores.size < 2;
+                })
+                .catch(console.error);
+        }
+
         // 点数入力処理
         document.querySelectorAll(".score-input").forEach(input => {
             input.addEventListener("change", function () {
@@ -220,6 +259,7 @@
                     } else {
                         // 行の data-user-score を更新（次のソートに反映するため）
                         updateRowData(songId, "userScore", data.score);
+                        refreshHistoryButton(songId);
                     }
                 })
                 .catch(error => {

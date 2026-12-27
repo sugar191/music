@@ -14,6 +14,7 @@ from .models import (
     ArtistCredit,
     Song,
     Rating,
+    RatingHistory,
     MusicRegion,
     find_artist_by_any_name,
 )
@@ -477,6 +478,20 @@ def artist_alias_list(request):
     qs = ArtistAlias.objects.all().order_by("id")
     data = ArtistAliasSerializer(qs, many=True).data
     return Response(data)
+
+
+@api_view(["GET"])
+@permission_classes([permissions.IsAuthenticated])
+def rating_history_list(request):
+    """
+    GET /api/rating_history/
+    好み度の履歴の一覧（全ユーザー）。開発環境への同期用。
+    件数が多いので、シリアライザを通さず値だけを返す。
+    """
+    qs = RatingHistory.objects.order_by("id").values(
+        "user_id", "song_id", "date", "score"
+    )
+    return Response(list(qs))
 
 
 @api_view(["GET"])

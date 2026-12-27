@@ -15,6 +15,8 @@ urlpatterns = [
         api_views.SongsRatingExport.as_view(),
         name="songs-rating-export",
     ),
+    # 好み度の履歴（RatingHistory）の一覧。同期スクリプト用
+    path("rating_history/", api_views.rating_history_list),
     path("ratings/score/update", api_views.update_score, name="update"),  # POST
     path(
         "songs/create_with_artist",

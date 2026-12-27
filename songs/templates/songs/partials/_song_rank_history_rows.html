@@ -1,0 +1,19 @@
+{% comment %}
+曲ランク推移の行部分。初回描画と「もっと見る」の追加読み込みで共用する。
+必要なコンテキスト:
+  rows: [{song, cells: [{rank, score}]}]
+  artist: 歌手で絞っているとき。歌手名は出さない
+順位と点数は両方出しておき、どちらを見せるかは表の class で切り替える。
+{% endcomment %}
+{% for row in rows %}
+    <tr>
+        <td title="{{ row.song.title }}">
+            <a href="https://www.youtube.com/results?search_query={{ row.song.artist.name|urlencode }}+{{ row.song.title|urlencode }}" target="_blank" rel="noopener noreferrer">{{ row.song.title }}</a>
+            {% if not artist %}<div class="sh-artist"><a href="{% url 'artist_songs' row.song.artist_id %}">{{ row.song.artist.name }}</a></div>{% endif %}
+        </td>
+        {% if not artist %}<td class="pc-cell sh-name"><a href="{% url 'artist_songs' row.song.artist_id %}">{{ row.song.artist.name }}</a></td>{% endif %}
+        {% for c in row.cells %}
+            <td><span class="v-rank">{{ c.rank|default_if_none:"-" }}</span><span class="v-score">{{ c.score|default_if_none:"-" }}</span></td>
+        {% endfor %}
+    </tr>
+{% endfor %}

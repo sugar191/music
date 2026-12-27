@@ -1,0 +1,55 @@
+{% comment %}
+ポップアップに出す、好み度の履歴。ポップアップの .modal-content の中に include する。
+- 点数入力ポップアップ: .editable-score が押されたら、その曲の自分の履歴を出す（無ければ何も出さない）
+- それ以外の画面: loadScoreHistory(曲ID, ユーザーID) を呼ぶ
+カラオケ採点は履歴を残していないので、カラオケの入力時は出さない。
+{% endcomment %}
+<style>
+    #scoreHistory { margin-top: 14px; }
+    #scoreHistory .title { color: #666; font-size: 0.85rem; margin-bottom: 4px; }
+    #scoreHistory .list { max-height: 35vh; overflow-y: auto; }
+    #scoreHistory table { width: auto; margin: 0 auto; }
+    #scoreHistory td { padding: 3px 12px; font-variant-numeric: tabular-nums; }
+    #scoreHistory td + td { text-align: right; }
+</style>
+<div id="scoreHistory" hidden>
+    <div class="title">採点の履歴</div>
+    <div class="list"><table><tbody></tbody></table></div>
+</div>
+<script>
+    (function () {
+        const box = document.getElementById("scoreHistory");
+        const body = box.querySelector("tbody");
+        let requested = null; // 最後に開いた曲。遅れて届いた別の曲の履歴を捨てるため
+
+        // songId が null なら消すだけ。userId を省くとログインユーザー本人の履歴
+        window.loadScoreHistory = function (songId, userId) {
+            box.hidden = true;
+            body.textContent = "";
+            requested = songId;
+            if (songId === null) return;
+
+            const q = new URLSearchParams({ song_id: songId, user: userId || "" });
+            fetch("{% url 'song_rating_history' %}?" + q.toString())
+                .then((r) => {
+                    if (!r.ok) throw new Error("HTTP " + r.status);
+                    return r.json();
+                })
+                .then((d) => {
+                    if (requested !== songId || !d.history.length) return;
+                    d.history.forEach((h) => {
+                        const tr = body.insertRow();
+                        tr.insertCell().textContent = h.date;
+                        tr.insertCell().textContent = h.score === null ? "-" : h.score;
+                    });
+                    box.hidden = false;
+                })
+                .catch(console.error); // 履歴が出せなくても、点数の入力はそのままできる
+        };
+
+        document.addEventListener("click", function (e) {
+            const span = e.target.closest(".editable-score");
+            if (span) loadScoreHistory(span.dataset.karaoke === "1" ? null : span.dataset.songId);
+        });
+    })();
+</script>

@@ -5,6 +5,7 @@ from .models import (
     ArtistCredit,
     Song,
     Rating,
+    RatingHistory,
     MusicRegion,
     ArtistYearPreference,
     UserProfile,
@@ -109,6 +110,16 @@ class RatingAdmin(BaseResourceAdmin):
     search_fields = ["user__username", "song__title", "song__artist__name"]
 
 
+class RatingHistoryAdmin(admin.ModelAdmin):
+    list_display = ["date", "user", "song", "score"]
+    list_select_related = ["user", "song"]
+    list_filter = ["user"]
+    search_fields = ["song__title", "song__artist__name"]
+    raw_id_fields = ["song"]  # 曲が1万件以上あり、プルダウンにすると重い
+    date_hierarchy = "date"
+    ordering = ["-date", "-id"]
+
+
 class ArtistYearPreferenceResource(resources.ModelResource):
     class Meta:
         model = ArtistYearPreference
@@ -139,5 +150,6 @@ admin.site.register(ArtistCredit, ArtistCreditAdmin)
 admin.site.register(ArtistAlias, ArtistAliasAdmin)
 admin.site.register(Song, SongAdmin)
 admin.site.register(Rating, RatingAdmin)
+admin.site.register(RatingHistory, RatingHistoryAdmin)
 admin.site.register(ArtistYearPreference, ArtistYearPreferenceAdmin)
 admin.site.register(UserProfile, UserProfileAdmin)

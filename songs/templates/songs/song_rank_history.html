@@ -1,0 +1,143 @@
+{% extends "base.html" %}
+{% block title %}曲ランク推移{% endblock %}
+{% block content %}
+    {% include "songs/partials/_rank_history_style.html" %}
+    <style>
+        /* 表と同じ幅の枠に入れて、曲数を表の右端に揃える */
+        .sh-target { margin: 0 4px 8px; }
+        .sh-clear { margin-left: 10px; font-size: 0.85rem; white-space: nowrap; }
+        .sh-area { width: fit-content; max-width: 100%; }
+        .sh-head { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin: 4px 4px 10px; }
+        .sh-filter { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; }
+        .sh-count { color: #666; font-size: 0.85rem; white-space: nowrap; }
+        .rh-table td.sh-name, .rh-table th.sh-name { text-align: left; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+        .rh-table.show-ranks .v-score, .rh-table.show-totals .v-rank { display: none; }
+        .sh-artist { display: none; font-size: 0.8rem; overflow: hidden; text-overflow: ellipsis; }
+        .load-more-area { text-align: center; margin: 16px 0 32px; }
+        .load-more-btn { padding: 10px 24px; font-size: 1rem; cursor: pointer; border: 1px solid #999; border-radius: 6px; background: #f5f5f5; }
+        .load-more-btn:disabled { opacity: .5; cursor: default; }
+        /* スマホでは歌手名を曲名の下に出して、数字の列を広く取る */
+        @media screen and (max-width: 767px) {
+            .sh-artist { display: block; }
+        }
+    </style>
+
+    <div class="top-bar">
+        <form method="get" id="rh-form">
+            {% if artist %}
+            <input type="hidden" name="artist" value="{{ artist.id }}">
+            {% else %}
+            <select name="region_id" title="地域" onchange="this.form.submit()">
+                <option value="" {% if not region_id %}selected{% endif %}>全て</option>
+                {% for r in regions %}
+                    <option value="{{ r.id }}" {% if r.id|stringformat:"s" == region_id %}selected{% endif %}>{{ r.name }}</option>
+                {% endfor %}
+            </select>
+            {% endif %}
+            <select name="user" title="ユーザー" onchange="this.form.submit()">
+                {% for u in all_users %}
+                    <option value="{{ u.id }}" {% if u == selected_user %}selected{% endif %}>{{ u.username }}</option>
+                {% endfor %}
+            </select>
+            <select name="unit" title="集計の単位" onchange="this.form.submit()">
+                <option value="month" {% if unit == "month" %}selected{% endif %}>月</option>
+                <option value="year" {% if unit == "year" %}selected{% endif %}>年</option>
+            </select>
+            {# 読み込み直さずに画面側で切り替える #}
+            <select name="metric" id="rh-metric" title="表示する値">
+                <option value="ranks">順位</option>
+                <option value="totals" {% if request.GET.metric == "totals" %}selected{% endif %}>点数</option>
+            </select>
+        </form>
+    </div>
+
+    <div class="rh">
+        {% if artist %}
+            <div class="sh-target">
+                <a href="{% url 'artist_songs' artist.id %}?user={{ selected_user.id }}">{{ artist.name }}</a> の曲の中での順位
+                <a href="{% url 'song_rank_history' %}?user={{ selected_user.id }}&amp;unit={{ unit }}" class="sh-clear">全曲に戻す</a>
+            </div>
+        {% endif %}
+        <div class="sh-area">
+        <div class="sh-head">
+            <label class="sh-filter">
+                <input type="checkbox" name="changed" value="1" form="rh-form" onchange="this.form.submit()" {% if changed_only %}checked{% endif %}>
+                点数が変わった曲だけ
+            </label>
+            <span class="sh-count">{{ total_count }}曲</span>
+        </div>
+        {% if rows %}
+            <div class="rh-table show-ranks" id="rh-table">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>曲名</th>
+                            {% if not artist %}<th class="pc-cell sh-name">歌手</th>{% endif %}
+                            {% for d in dates %}
+                                <th title="{{ d|date:'Y/n/j' }} 時点">{% if unit == "year" %}'{{ d|date:"y" }}{% else %}{{ d|date:"y/m" }}{% endif %}</th>
+                            {% endfor %}
+                        </tr>
+                    </thead>
+                    <tbody id="sh-body">
+                        {% include "songs/partials/_song_rank_history_rows.html" %}
+                    </tbody>
+                </table>
+            </div>
+        {% endif %}
+        </div>
+
+        {% if rows %}
+            <div class="load-more-area">
+                <button type="button" id="loadMoreBtn" class="load-more-btn" data-offset="{{ loaded_count }}" {% if not remaining_count %}hidden{% endif %}>
+                    もっと見る（残り <span id="remainingCount">{{ remaining_count }}</span> 件）
+                </button>
+            </div>
+        {% else %}
+            <p>{% if changed_only %}点数が変わった曲はありません。{% else %}表示できる履歴がありません。{% endif %}</p>
+        {% endif %}
+    </div>
+
+    {% if rows %}
+    <script>
+    (function () {
+        const box = document.getElementById("rh-table");
+        const metric = document.getElementById("rh-metric");
+        const moreBtn = document.getElementById("loadMoreBtn");
+        const remaining = document.getElementById("remainingCount");
+
+        function applyMetric() {
+            box.classList.toggle("show-ranks", metric.value === "ranks");
+            box.classList.toggle("show-totals", metric.value === "totals");
+            const q = new URLSearchParams(location.search);
+            q.set("metric", metric.value);
+            history.replaceState(null, "", "?" + q.toString());
+        }
+        metric.addEventListener("change", applyMetric);
+        applyMetric();
+        box.scrollLeft = box.scrollWidth; // 列が入りきらないときは最新側を見せる
+
+        moreBtn.addEventListener("click", function () {
+            const q = new URLSearchParams(location.search);
+            q.set("offset", moreBtn.dataset.offset);
+            moreBtn.disabled = true;
+            fetch("{% url 'song_rank_history_rows' %}?" + q.toString())
+                .then((r) => {
+                    if (!r.ok) throw new Error("HTTP " + r.status);
+                    return r.json();
+                })
+                .then((d) => {
+                    document.getElementById("sh-body").insertAdjacentHTML("beforeend", d.html);
+                    moreBtn.dataset.offset = d.loaded_count;
+                    remaining.textContent = d.remaining_count;
+                    moreBtn.hidden = d.remaining_count <= 0;
+                })
+                .catch((e) => {
+                    alert("読み込みに失敗しました");
+                    console.error(e);
+                })
+                .finally(() => { moreBtn.disabled = false; });
+        });
+    })();
+    </script>
+    {% endif %}
+{% endblock %}

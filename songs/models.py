@@ -397,6 +397,34 @@ class Rating(models.Model):
         return f"{self.user.username} - {self.song.title} : {self.score}"
 
 
+class RatingHistory(models.Model):
+    """
+    好み度（Rating.score）の履歴。Rating は最新値しか持たないので、変わった日の
+    点数をここに残す。カラオケ採点の履歴は残さない。
+
+    1ユーザー×1曲×1日で1行。同じ日の採点し直しは上書きする（入力ミスを残さない）。
+    変わらなかった日の行は無いので、ある日の点数は「その日以前で最新の行」で引く。
+    書き込みは rating_history.py。
+    """
+
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    song = models.ForeignKey(
+        Song, on_delete=models.CASCADE, related_name="rating_histories"
+    )
+    date = models.DateField()  # 日本時間の日付
+    score = models.IntegerField(null=True, blank=True)  # NULL は点数を消した日
+
+    class Meta:
+        unique_together = ("user", "song", "date")
+        # ユーザーの全履歴を日付順に読む（順位の遷移の計算）用
+        indexes = [
+            models.Index(fields=["user", "date"]),
+        ]
+
+    def __str__(self):
+        return f"{self.date} {self.user.username} - {self.song.title} : {self.score}"
+
+
 class ArtistYearPreference(models.Model):
     """
     アーティスト × 年 の好き度 (0〜4)。

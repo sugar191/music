@@ -7,6 +7,7 @@ merge_artists() が同じ計画を作り直してから実行する。
 採点などの書き込みに QuerySet.update() を使っているのは、save() だと
 Rating.updated_at（auto_now）が統合した日時に変わってしまい、
 いつ採点したのかが分からなくなるため。
+update() では採点の履歴も自動では付かないので、_merge_rating() が履歴をまとめる。
 """
 
 import hashlib
@@ -14,6 +15,7 @@ import hashlib
 from django.db import transaction
 
 from .models import Artist, ArtistAlias, ArtistYearPreference, Rating, Song
+from .rating_history import merge_song_history, record_rating
 from .utils import normalize
 
 TARGET = "target"
@@ -205,13 +207,17 @@ def build_plan(wrong, target):
 
 
 def _merge_rating(row, target_song, choices):
-    """重複した曲の採点を1件にまとめる。"""
+    """重複した曲の採点と、その履歴を1件にまとめる。"""
     w, t = row["wrong"], row["target"]
+    wrong_song_id = w.song_id
     if t is None:
         Rating.objects.filter(pk=w.pk).update(song=target_song)
+        merge_song_history(w.user_id, wrong_song_id, target_song.pk, keep_wrong=True)
+        record_rating(w.pk)
         return
 
     values = {}
+    keep_wrong = False  # 履歴を残すのは好み度だけなので、好み度で選んだ側を見る
     dates = []
     for f in row["fields"]:
         side = f["auto"]
@@ -223,6 +229,8 @@ def _merge_rating(row, target_song, choices):
                     "どちらを残すか選ばれていません。"
                 )
         values[f["name"]] = f[side]
+        if f["name"] == "score":
+            keep_wrong = side == WRONG
         if f[side] is not None:
             dates.append(w.updated_at if side == WRONG else t.updated_at)
 
@@ -231,6 +239,8 @@ def _merge_rating(row, target_song, choices):
         values["updated_at"] = max(dates)
     Rating.objects.filter(pk=t.pk).update(**values)
     w.delete()
+    merge_song_history(w.user_id, wrong_song_id, target_song.pk, keep_wrong)
+    record_rating(t.pk)  # 履歴の最後が残した点数と違っていれば足す
 
 
 @transaction.atomic
