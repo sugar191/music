@@ -14,7 +14,14 @@ import hashlib
 
 from django.db import transaction
 
-from .models import Artist, ArtistAlias, ArtistYearPreference, Rating, Song
+from .models import (
+    Artist,
+    ArtistAlias,
+    ArtistYearPreference,
+    Rating,
+    RatingHistory,
+    Song,
+)
 from .rating_history import merge_song_history, record_rating
 from .utils import normalize
 
@@ -110,6 +117,57 @@ def _compare_rating(wrong_rating, target_rating):
     }
 
 
+def _load_ratings(song_ids):
+    """{曲ID: {ユーザーID: Rating}}"""
+    ratings = {}
+    for r in (
+        Rating.objects.filter(song_id__in=song_ids)
+        .select_related("user")
+        .order_by("user__username", "id")
+    ):
+        ratings.setdefault(r.song_id, {})[r.user_id] = r
+    return ratings
+
+
+def _ratings_state(ratings):
+    """確認後にデータが変わっていないかを照合するための値（採点ぶん）"""
+    return sorted(
+        (r.id, r.score, str(r.karaoke_score), r.updated_at.isoformat())
+        for by_user in ratings.values()
+        for r in by_user.values()
+    )
+
+
+def _pair_plan(w_song, t_song, exact, ratings):
+    """誤り側の曲を正式側の曲へまとめる計画（1組ぶん）。"""
+    t_ratings = ratings.get(t_song.id, {})
+    # 両方に値があって食い違う曲情報。正式側が残り、誤り側は捨てられる
+    dropped = [
+        {"label": label, "target": getattr(t_song, f), "wrong": getattr(w_song, f)}
+        for f, label in SONG_FIELDS
+        if getattr(w_song, f) not in (None, "")
+        and getattr(t_song, f) not in (None, "")
+        and getattr(w_song, f) != getattr(t_song, f)
+    ]
+    return {
+        "wrong": w_song,
+        "target": t_song,
+        "exact": exact,
+        "same_key": same_key(w_song.id),
+        "dropped": dropped,
+        "ratings": [
+            _compare_rating(r, t_ratings.get(user_id))
+            for user_id, r in ratings.get(w_song.id, {}).items()
+        ],
+    }
+
+
+def _choice_count(pairs):
+    return sum(
+        f["needs_choice"] for p in pairs for r in p["ratings"] for f in r["fields"]
+    )
+
+
 def build_plan(wrong, target):
     """統合すると何が起きるかを組み立てる（DBは更新しない）。"""
     if wrong.pk == target.pk:
@@ -118,41 +176,14 @@ def build_plan(wrong, target):
     song_pairs = _pair_songs(wrong, target)
     song_ids = [w.id for w, _t, _e in song_pairs]
     song_ids += [t.id for _w, t, _e in song_pairs if t]
-    ratings = {}
-    for r in (
-        Rating.objects.filter(song_id__in=song_ids)
-        .select_related("user")
-        .order_by("user__username", "id")
-    ):
-        ratings.setdefault(r.song_id, {})[r.user_id] = r
+    ratings = _load_ratings(song_ids)
 
     moves, pairs = [], []
     for w_song, t_song, exact in song_pairs:
         if t_song is None:
             moves.append(w_song)
             continue
-        t_ratings = ratings.get(t_song.id, {})
-        # 両方に値があって食い違う曲情報。正式側が残り、誤り側は捨てられる
-        dropped = [
-            {"label": label, "target": getattr(t_song, f), "wrong": getattr(w_song, f)}
-            for f, label in SONG_FIELDS
-            if getattr(w_song, f) not in (None, "")
-            and getattr(t_song, f) not in (None, "")
-            and getattr(w_song, f) != getattr(t_song, f)
-        ]
-        pairs.append(
-            {
-                "wrong": w_song,
-                "target": t_song,
-                "exact": exact,
-                "same_key": same_key(w_song.id),
-                "dropped": dropped,
-                "ratings": [
-                    _compare_rating(r, t_ratings.get(user_id))
-                    for user_id, r in ratings.get(w_song.id, {}).items()
-                ],
-            }
-        )
+        pairs.append(_pair_plan(w_song, t_song, exact, ratings))
 
     # 年表の好き度。score=0 は「未設定」なので、正式側が0なら誤り側を採用する
     t_prefs = {(p.user_id, p.year): p for p in target.year_prefs.all()}
@@ -173,11 +204,7 @@ def build_plan(wrong, target):
             (w.id, w.title, w.credit_id, t.id if t else None, t.title if t else None, e)
             for w, t, e in song_pairs
         ],
-        sorted(
-            (r.id, r.score, str(r.karaoke_score), r.updated_at.isoformat())
-            for by_user in ratings.values()
-            for r in by_user.values()
-        ),
+        _ratings_state(ratings),
         [
             (p["wrong"].id, p["wrong"].score, p["target"] and p["target"].score)
             for p in prefs
@@ -199,9 +226,7 @@ def build_plan(wrong, target):
             and p["wrong"].score
             and p["wrong"].score != p["target"].score
         ],
-        "choice_count": sum(
-            f["needs_choice"] for p in pairs for r in p["ratings"] for f in r["fields"]
-        ),
+        "choice_count": _choice_count(pairs),
         "signature": signature,
     }
 
@@ -241,6 +266,26 @@ def _merge_rating(row, target_song, choices):
     w.delete()
     merge_song_history(w.user_id, wrong_song_id, target_song.pk, keep_wrong)
     record_rating(t.pk)  # 履歴の最後が残した点数と違っていれば足す
+
+
+def _merge_pair(pair, choices):
+    """誤り側の曲の情報・採点・履歴を正式側の曲へまとめ、誤り側の曲を消す。"""
+    w_song, t_song = pair["wrong"], pair["target"]
+    fill = {
+        f: getattr(w_song, f)
+        for f, _label in SONG_FIELDS
+        if getattr(t_song, f) in (None, "") and getattr(w_song, f) not in (None, "")
+    }
+    if fill:
+        Song.objects.filter(pk=t_song.pk).update(**fill)
+    for row in pair["ratings"]:
+        _merge_rating(row, t_song, choices)
+    # 採点は無いが履歴だけ残っているユーザーの分も、曲と一緒に消さず引き継ぐ
+    for user_id in set(
+        RatingHistory.objects.filter(song=w_song).values_list("user_id", flat=True)
+    ):
+        merge_song_history(user_id, w_song.pk, t_song.pk, keep_wrong=False)
+    w_song.delete()
 
 
 @transaction.atomic
@@ -285,16 +330,7 @@ def merge_artists(wrong_id, target_id, *, signature, choices, alias_kind=None):
             moves.append(w_song)  # 表記が違う別の曲として残す
             continue
 
-        fill = {
-            f: getattr(w_song, f)
-            for f, _label in SONG_FIELDS
-            if getattr(t_song, f) in (None, "") and getattr(w_song, f) not in (None, "")
-        }
-        if fill:
-            Song.objects.filter(pk=t_song.pk).update(**fill)
-        for row in pair["ratings"]:
-            _merge_rating(row, t_song, choices)
-        w_song.delete()
+        _merge_pair(pair, choices)
         merged += 1
 
     for song in moves:
@@ -323,6 +359,69 @@ def merge_artists(wrong_id, target_id, *, signature, choices, alias_kind=None):
     wrong.delete()
 
     return {"target": target, "moved": len(moves), "merged": merged}
+
+
+
+# ---------------------------------------------------------------------------
+# 同じ歌手の中での曲の統合（「わかってください」→「わかって下さい」など）
+# ---------------------------------------------------------------------------
+
+
+def build_song_plan(wrong_song, target_song):
+    """誤表記の曲を正表記の曲にまとめると何が起きるかを組み立てる（DBは更新しない）。"""
+    if wrong_song.pk == target_song.pk:
+        raise MergeError("同じ曲が選ばれています。")
+    if wrong_song.artist_id != target_song.artist_id:
+        raise MergeError("別の歌手の曲です。歌手ごとまとめるなら歌手の統合を使ってください。")
+
+    ratings = _load_ratings([wrong_song.pk, target_song.pk])
+    pair = _pair_plan(wrong_song, target_song, True, ratings)
+    # 名義・カバーが違っても正式側を残す。気づけるように表示だけする
+    if wrong_song.credit_id != target_song.credit_id:
+        pair["dropped"].append(
+            {
+                "label": "名義",
+                "target": target_song.credit.name,
+                "wrong": wrong_song.credit.name,
+            }
+        )
+    state = [
+        wrong_song.pk,
+        target_song.pk,
+        wrong_song.title,
+        target_song.title,
+        wrong_song.artist_id,
+        _ratings_state(ratings),
+    ]
+    return {
+        "pair": pair,
+        "pairs": [pair],
+        "choice_count": _choice_count([pair]),
+        "signature": hashlib.sha256(repr(state).encode("utf-8")).hexdigest(),
+    }
+
+
+@transaction.atomic
+def merge_songs(wrong_id, target_id, *, signature, choices):
+    """wrong の曲を target の曲にまとめ、wrong を削除する。失敗したら全部取り消す。"""
+    songs = {
+        s.pk: s
+        for s in Song.objects.select_for_update()
+        .select_related("credit")
+        .filter(pk__in=[wrong_id, target_id])
+        .order_by("pk")
+    }
+    wrong, target = songs.get(wrong_id), songs.get(target_id)
+    if wrong is None or target is None:
+        raise MergeError("曲が見つかりません。既に統合または削除された可能性があります。")
+
+    plan = build_song_plan(wrong, target)
+    if plan["signature"] != signature:
+        raise MergeError(
+            "確認画面を開いた後にデータが変わりました。内容を確認し直してください。"
+        )
+    _merge_pair(plan["pair"], choices)
+    return {"target": target, "wrong_title": wrong.title}
 
 
 ALIAS_KIND_CHOICES = ArtistAlias.KIND_CHOICES

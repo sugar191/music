@@ -11,7 +11,14 @@ from django.test import TestCase
 from django.urls import reverse
 from rest_framework.authtoken.models import Token
 
-from .artist_merge import WRONG, build_plan, merge_artists
+from .artist_merge import (
+    WRONG,
+    MergeError,
+    build_plan,
+    build_song_plan,
+    merge_artists,
+    merge_songs,
+)
 from .models import Artist, MusicRegion, Rating, RatingHistory, Song
 from .rank_history import artist_rank_history, song_rank_history
 from .rating_history import record_rating
@@ -551,3 +558,141 @@ class ArtistRankHistoryTestCase(TestCase):
         # 年ごとでは1列しか無く、変化は見えない
         res = self.client.get(url, {"region_id": "", "changed": "1", "unit": "year"})
         self.assertContains(res, "点数が変わった曲はありません")
+
+class SongMergeTestCase(TestCase):
+    """同じ歌手の中での曲の統合（誤表記の曲を正表記の曲にまとめる）。"""
+
+    def setUp(self):
+        patcher = patch("django.utils.timezone.now", return_value=NOW)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        self.admin = User.objects.create_superuser("admin", password="x")
+        self.other = User.objects.create_user("other", password="x")
+        self.artist = Artist.objects.create(name="因幡晃")
+        credit = self.artist.ensure_primary_credit()
+        self.target = Song.objects.create(
+            title="わかって下さい", artist=self.artist, credit=credit, year=1976
+        )
+        self.wrong = Song.objects.create(
+            title="わかってください",
+            artist=self.artist,
+            credit=credit,
+            lyricist="因幡晃",
+            year=1977,
+        )
+        self.client.force_login(self.admin)
+
+    def rate(self, user, song, when, score=None, karaoke=None):
+        r = Rating.objects.create(
+            user=user, song=song, score=score, karaoke_score=karaoke
+        )
+        Rating.objects.filter(pk=r.pk).update(updated_at=when)
+        return r
+
+    def page(self, wrong=None, target=None):
+        res = self.client.get(
+            reverse("song_merge"),
+            {
+                "artist": f"#{self.artist.pk}",
+                "wrong": (wrong or self.wrong).pk,
+                "target": (target or self.target).pk,
+            },
+        )
+        self.assertEqual(res.status_code, 200)
+        return res
+
+    def post(self, plan, **choices):
+        return self.client.post(
+            reverse("song_merge"),
+            {
+                "wrong_id": self.wrong.pk,
+                "target_id": self.target.pk,
+                "signature": plan["signature"],
+                **choices,
+            },
+            follow=True,
+        )
+
+    def test_newer_score_is_preselected_and_kept(self):
+        old = NOW - timedelta(days=30)
+        self.rate(self.admin, self.target, old, score=60, karaoke=Decimal("80.000"))
+        w = self.rate(self.admin, self.wrong, NOW, score=90)
+        # 正表記側にだけ採点しているユーザーは何も変わらない
+        self.rate(self.other, self.target, old, score=50)
+
+        res = self.page()
+        html = res.content.decode()
+        self.assertIn("2026/12/27 12:00", html)  # 誤表記側の更新日時
+        self.assertIn("2026/11/27 12:00", html)  # 正表記側の更新日時
+        self.assertRegex(html, r'value="wrong" required\s+checked')
+        # 年は正表記側を残す。作詞は空欄なので誤表記側で埋める
+        self.assertIn("年は正表記側の「1976」を残します", html)
+
+        res = self.post(res.context["plan"], **{f"score_{w.pk}": "wrong"})
+        self.assertContains(res, "に統合しました")
+
+        self.assertFalse(Song.objects.filter(pk=self.wrong.pk).exists())
+        r = Rating.objects.get(user=self.admin, song=self.target)
+        self.assertEqual(
+            (r.score, r.karaoke_score, r.updated_at), (90, Decimal("80.000"), NOW)
+        )
+        self.assertEqual(Rating.objects.get(user=self.other).score, 50)
+        self.target.refresh_from_db()
+        self.assertEqual((self.target.lyricist, self.target.year), ("因幡晃", 1976))
+        self.assertEqual(
+            list(
+                RatingHistory.objects.filter(user=self.admin).values_list(
+                    "song_id", "score"
+                )
+            ),
+            [(self.target.pk, 90)],
+        )
+
+    def test_rating_only_on_wrong_moves(self):
+        w = self.rate(self.admin, self.wrong, NOW - timedelta(days=3), score=70)
+        plan = build_song_plan(self.wrong, self.target)
+        self.assertEqual(plan["choice_count"], 0)
+        merge_songs(
+            self.wrong.pk, self.target.pk, signature=plan["signature"], choices={}
+        )
+        r = Rating.objects.get(pk=w.pk)
+        self.assertEqual((r.song_id, r.score), (self.target.pk, 70))
+        self.assertEqual(r.updated_at, NOW - timedelta(days=3))
+
+    def test_choose_older(self):
+        self.rate(self.admin, self.target, NOW - timedelta(days=1), score=60)
+        w = self.rate(self.admin, self.wrong, NOW, score=90)
+        self.post(
+            build_song_plan(self.wrong, self.target), **{f"score_{w.pk}": "target"}
+        )
+        self.assertEqual(Rating.objects.get(user=self.admin).score, 60)
+
+    def test_stale_or_invalid_changes_nothing(self):
+        self.rate(self.admin, self.target, NOW, score=60)
+        w = self.rate(self.admin, self.wrong, NOW, score=90)
+        plan = build_song_plan(self.wrong, self.target)
+        Rating.objects.filter(pk=w.pk).update(score=91)
+        res = self.post(plan, **{f"score_{w.pk}": "wrong"})
+        self.assertContains(res, "データが変わりました")
+        self.assertTrue(Song.objects.filter(pk=self.wrong.pk).exists())
+
+        res = self.post(build_song_plan(self.wrong, self.target))  # 選択なし
+        self.assertContains(res, "選ばれていません")
+        self.assertEqual(Rating.objects.count(), 2)
+
+        res = self.page(wrong=self.target)
+        self.assertContains(res, "同じ曲が選ばれています")
+        other = Artist.objects.create(name="別の歌手")
+        song = Song.objects.create(
+            title="x", artist=other, credit=other.ensure_primary_credit()
+        )
+        with self.assertRaises(MergeError):
+            build_song_plan(song, self.target)
+
+    def test_page_access(self):
+        self.assertEqual(self.client.get(reverse("song_merge")).status_code, 200)
+        res = self.client.get(reverse("song_merge"), {"artist": "因幡晃", "wrong": "abc"})
+        self.assertEqual(res.status_code, 200)
+        self.client.force_login(self.other)
+        self.assertEqual(self.client.get(reverse("song_merge")).status_code, 302)

@@ -1,0 +1,128 @@
+{% extends "base.html" %}
+{% block title %}曲の統合{% endblock %}
+{% block content %}
+
+{# 歌手を選ぶと、その歌手の曲から誤表記・正表記を選べる #}
+<form method="get" class="top-bar" style="position:static; gap:8px; align-items:center; flex-wrap:wrap;">
+  <label>歌手 <input type="search" name="artist" list="artist-options" value="{{ artist_value }}" required autocomplete="off" onchange="this.form.submit()"></label>
+  {% if artist %}
+    <label>誤表記
+      <select name="wrong" required>
+        <option value="">-- 消す曲 --</option>
+        {% for s in songs %}<option value="{{ s.id }}" {% if wrong_id == s.id|stringformat:"s" %}selected{% endif %}>{{ s.title }}（採点{{ s.rating_count }}）</option>{% endfor %}
+      </select>
+    </label>
+    <span>→</span>
+    <label>正表記
+      <select name="target" required>
+        <option value="">-- 残す曲 --</option>
+        {% for s in songs %}<option value="{{ s.id }}" {% if target_id == s.id|stringformat:"s" %}selected{% endif %}>{{ s.title }}（採点{{ s.rating_count }}）</option>{% endfor %}
+      </select>
+    </label>
+  {% endif %}
+  <button type="submit">確認</button>
+  <a href="{% url 'artist_merge' %}" style="margin-left:auto;">歌手の統合へ</a>
+  <datalist id="artist-options">
+    {% for label in artist_labels %}<option value="{{ label }}"></option>{% endfor %}
+  </datalist>
+</form>
+
+<div class="table-area merge-area">
+  {% for m in messages %}
+    <p style="color:{% if m.tags == 'error' %}red{% else %}green{% endif %}">{{ m }}</p>
+  {% endfor %}
+  {% if artist %}
+    <p><a href="{% url 'artist_songs' artist.id %}">{{ artist.name }} の曲一覧を開く</a></p>
+  {% endif %}
+
+  {% if plan %}
+  {% with p=plan.pair %}
+  <form method="post" id="merge-form">
+    {% csrf_token %}
+    <input type="hidden" name="wrong_id" value="{{ p.wrong.id }}">
+    <input type="hidden" name="target_id" value="{{ p.target.id }}">
+    <input type="hidden" name="signature" value="{{ plan.signature }}">
+
+    <p>
+      <b>{{ p.wrong.title }}</b> の採点を <b>{{ p.target.title }}</b> にまとめ、
+      <b>{{ p.wrong.title }}</b> を削除します。
+      <a href="?artist={{ artist_value|urlencode }}&wrong={{ p.target.id }}&target={{ p.wrong.id }}">逆にする</a>
+    </p>
+    {% for d in p.dropped %}
+      <p><small>{{ d.label }}は正表記側の「{{ d.target }}」を残します（誤表記側：{{ d.wrong }}）</small></p>
+    {% endfor %}
+
+    {% if p.ratings %}
+      {% if plan.choice_count %}
+        <p>
+          点数が違う{{ plan.choice_count }}か所は、更新日時が新しい方を選んであります。
+          <button type="button" data-pick="newer">すべて新しい方</button>
+          <button type="button" data-pick="target">すべて正表記側</button>
+          <button type="button" data-pick="wrong">すべて誤表記側</button>
+        </p>
+      {% endif %}
+      <table class="merge-table">
+        <thead>
+          <tr><th>ユーザー</th><th>項目</th><th>正表記側</th><th>誤表記側</th></tr>
+        </thead>
+        <tbody>
+          {% for r in p.ratings %}
+            {% for f in r.fields %}
+              <tr data-newer="{{ r.newer }}">
+                <td>{% if forloop.first %}{{ r.user.username }}{% endif %}</td>
+                <td>{{ f.label }}</td>
+                <td class="{% if not f.needs_choice and f.auto == 'target' and f.target is not None %}kept{% endif %}">
+                  {% if f.needs_choice %}
+                    <label><input type="radio" name="{{ f.key }}" value="target" required {% if r.newer == "target" %}checked{% endif %}> {{ f.target }}</label>
+                  {% else %}{{ f.target|default_if_none:"－" }}{% endif %}
+                  {% if f.target is not None %}<small>{{ r.target.updated_at|date:"Y/m/d H:i" }}</small>{% endif %}
+                </td>
+                <td class="{% if not f.needs_choice and f.auto == 'wrong' %}kept{% endif %}">
+                  {% if f.needs_choice %}
+                    <label><input type="radio" name="{{ f.key }}" value="wrong" required {% if r.newer == "wrong" %}checked{% endif %}> {{ f.wrong }}</label>
+                  {% else %}{{ f.wrong|default_if_none:"－" }}{% endif %}
+                  {% if f.wrong is not None %}<small>{{ r.wrong.updated_at|date:"Y/m/d H:i" }}</small>{% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          {% endfor %}
+        </tbody>
+      </table>
+      <p><small>選択の要らない項目は、緑の方が残ります。日時はその採点の最終更新です（好み度とカラオケで共通）。採点履歴も正表記側にまとめます。</small></p>
+    {% else %}
+      <p>誤表記側に採点はありません。</p>
+    {% endif %}
+
+    <div class="bottom-bar"><button type="submit">統合する</button></div>
+  </form>
+  {% endwith %}
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block extra_js %}
+  {{ block.super }}
+  <script>
+    (function () {
+      const form = document.getElementById("merge-form");
+      if (!form) return;
+      form.querySelectorAll("[data-pick]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          form.querySelectorAll("tr[data-newer]").forEach((tr) => {
+            const side = btn.dataset.pick === "newer" ? tr.dataset.newer : btn.dataset.pick;
+            const radio = tr.querySelector(`input[type=radio][value="${side}"]`);
+            if (radio) radio.checked = true;
+          });
+        });
+      });
+      form.addEventListener("submit", (e) => {
+        if (!confirm("統合します。元に戻せません。よろしいですか？")) e.preventDefault();
+      });
+    })();
+  </script>
+  <style>
+    .merge-area { margin-top: .5rem; padding-bottom: 4rem; }
+    .merge-table td.kept { background: #e3f5e3; }
+    .merge-table small { color: #666; margin-left: 4px; white-space: nowrap; }
+  </style>
+{% endblock %}

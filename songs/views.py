@@ -48,7 +48,9 @@ from .artist_merge import (
     ALIAS_KIND_CHOICES,
     MergeError,
     build_plan,
+    build_song_plan,
     merge_artists,
+    merge_songs,
 )
 from .rank_history import artist_rank_history, song_rank_history
 from .utils import normalize
@@ -3043,5 +3045,95 @@ def artist_merge_view(request):
             "done_artist": (
                 Artist.objects.filter(pk=done).first() if done.isdecimal() else None
             ),
+        },
+    )
+
+
+def _parse_id(raw):
+    raw = (raw or "").strip()
+    return int(raw) if raw.isdecimal() else None
+
+
+@login_required
+@user_passes_test(_is_superuser)
+def song_merge_view(request):
+    """
+    同じ歌手の中で、誤った表記で登録した曲を正しい表記の曲にまとめる。
+    GET で確認画面（更新しない）、POST で実行。処理の中身は artist_merge.py。
+    """
+    if request.method == "POST":
+        try:
+            wrong_id = int(request.POST.get("wrong_id", ""))
+            target_id = int(request.POST.get("target_id", ""))
+        except ValueError:
+            return redirect("song_merge")
+        try:
+            result = merge_songs(
+                wrong_id,
+                target_id,
+                signature=request.POST.get("signature", ""),
+                choices=request.POST,
+            )
+        except MergeError as e:
+            messages.error(request, str(e))
+        except IntegrityError:
+            messages.error(
+                request, "重複するデータがあり統合できませんでした。何も変更していません。"
+            )
+        else:
+            target = result["target"]
+            messages.success(
+                request,
+                f"「{result['wrong_title']}」を「{target.title}」に統合しました。",
+            )
+            params = urlencode({"artist": f"#{target.artist_id}"})
+            return redirect(f"{reverse('song_merge')}?{params}")
+        # 失敗したら、最新の内容で確認画面を出し直す
+        song = Song.objects.filter(pk=target_id).first()
+        params = {"wrong": wrong_id, "target": target_id}
+        if song:
+            params["artist"] = f"#{song.artist_id}"
+        return redirect(f"{reverse('song_merge')}?{urlencode(params)}")
+
+    artist_value = request.GET.get("artist", "")
+    artist, songs, plan = None, [], None
+    if artist_value:
+        try:
+            artist = _find_merge_artist(artist_value)
+            artist_value = _artist_label(artist)
+        except MergeError as e:
+            messages.error(request, str(e))
+    if artist:
+        songs = list(
+            artist.songs.annotate(rating_count=Count("ratings")).order_by(
+                "title", "id"
+            )
+        )
+        by_id = {s.pk: s for s in songs}
+        wrong = by_id.get(_parse_id(request.GET.get("wrong")))
+        target = by_id.get(_parse_id(request.GET.get("target")))
+        if wrong and target:
+            try:
+                plan = build_song_plan(
+                    Song.objects.select_related("credit").get(pk=wrong.pk),
+                    Song.objects.select_related("credit").get(pk=target.pk),
+                )
+            except MergeError as e:
+                messages.error(request, str(e))
+
+    return render(
+        request,
+        "songs/song_merge.html",
+        {
+            "artist": artist,
+            "artist_value": artist_value,
+            "songs": songs,
+            "plan": plan,
+            "wrong_id": request.GET.get("wrong", ""),
+            "target_id": request.GET.get("target", ""),
+            "artist_labels": [
+                _artist_label(a)
+                for a in Artist.objects.select_related("region").order_by("name")
+            ],
         },
     )
