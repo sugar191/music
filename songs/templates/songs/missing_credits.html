@@ -61,12 +61,12 @@
       </div>
       <table class="missing-credits-table">
         <thead>
-          <tr><th>曲名</th><th>作詞</th><th>作曲</th><th>年</th><th>検索</th><th>取得</th><th>名義</th><th>付け替え</th><th></th></tr>
+          <tr><th>曲名</th><th>作詞</th><th>作曲</th><th>年</th><th>検索</th><th>取得</th><th>名義</th><th>カバー</th><th>付け替え</th><th></th></tr>
         </thead>
         {% for g in groups %}
           <tbody class="artist-group{% if expand_all %} open{% endif %}" data-artist-id="{{ g.artist.pk }}">
             <tr class="artist-row">
-              <td colspan="9">
+              <td colspan="10">
                 <button type="button" class="group-toggle" title="開く／閉じる"><i class="fa-solid fa-caret-right"></i></button>
                 <input type="hidden" name="artist_id" value="{{ g.artist.pk }}">
                 <span class="toggle-edit">
@@ -106,6 +106,13 @@
                       <option value="{{ c.id }}" {% if r.credit_id == c.id|stringformat:"s" %}selected{% endif %}>{{ c.name }}</option>
                     {% endfor %}
                   </select>
+                </td>
+                <td class="cover-cell">
+                  <input type="hidden" name="cover_shown_{{ r.song.id }}" value="1">
+                  <input type="checkbox" name="cover_{{ r.song.id }}" value="1" {% if r.is_cover %}checked{% endif %}
+                         data-orig="{% if r.song.is_cover %}1{% else %}0{% endif %}"
+                         title="{% if r.song.is_cover is None %}未判定{% else %}カバー曲ならON{% endif %}">
+                  {% if r.song.is_cover is None %}<small class="cover-undecided">未判定</small>{% endif %}
                 </td>
                 <td class="toggle-edit">
                   <span class="view-mode">
@@ -147,6 +154,7 @@
       let submitting = false;
 
       function isDirty(input) {
+        if (input.type === "checkbox") return input.checked !== (input.dataset.orig === "1");
         return input.value.trim() !== (input.dataset.orig || "");
       }
       function refresh(tr) {
@@ -184,7 +192,7 @@
         updateButton();
       });
       form.addEventListener("change", (e) => {
-        if (!e.target.matches(".credit-select")) return;
+        if (!e.target.matches(".credit-select, .cover-cell input[type=checkbox]")) return;
         refresh(e.target.closest("tr"));
         updateButton();
       });
@@ -385,6 +393,8 @@
     .missing-credits-table .artist-songs-link { margin-left: 8px; white-space: nowrap; }
     .missing-credits-table .add-credit-link { margin-left: 8px; white-space: nowrap; font-size: 0.9em; }
     .missing-credits-table .credit-select { max-width: 10rem; }
+    .missing-credits-table .cover-cell { text-align: center; white-space: nowrap; }
+    .missing-credits-table .cover-undecided { color: #999; font-size: 0.8em; }
     .missing-credits-table .edit-link { font-size: 0.8em; white-space: nowrap; }
     .missing-credits-table .fetch-cell { white-space: nowrap; }
     .missing-credits-table .utanet-link { margin-left: 4px; font-weight: bold; text-decoration: none; }

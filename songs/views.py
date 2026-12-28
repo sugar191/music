@@ -2604,6 +2604,17 @@ def _save_missing_credits(post, ids, errors, shown_artist_names):
                 _move_song_to_artist(song, target)
                 changed += ["artist", "credit"]
 
+        # --- カバー ---
+        # チェックボックスは OFF だと送られてこないので、表示したかどうかを cover_shown_ で見る。
+        # 未判定（NULL）の曲は、ON にしたときだけ True にする（触っていなければ NULL のまま）。
+        if f"cover_shown_{song_id}" in post:
+            checked = f"cover_{song_id}" in post
+            if (song.is_cover is None and checked) or (
+                song.is_cover is not None and song.is_cover != checked
+            ):
+                song.is_cover = checked
+                changed.append("is_cover")
+
         # --- 名義（Song.credit） ---
         # 付け替えた曲は付け替え先の名義になっているので、プルダウンの値は使わない
         raw_credit = post.get(f"credit_{song_id}", "")
@@ -2746,6 +2757,7 @@ def _render_missing_credits(request, page_number, params, posted=None):
                 composer = posted.get(f"composer_{song.id}", "")
                 year = posted.get(f"year_{song.id}", "")
                 credit_id = posted.get(f"credit_{song.id}", str(song.credit_id))
+                is_cover = f"cover_{song.id}" in posted
             else:
                 title = song.title
                 artist_name = artist.name
@@ -2753,6 +2765,7 @@ def _render_missing_credits(request, page_number, params, posted=None):
                 composer = song.composer or ""
                 year = "" if song.year is None else song.year
                 credit_id = str(song.credit_id)
+                is_cover = bool(song.is_cover)
             rows.append(
                 {
                     "song": song,
@@ -2762,6 +2775,7 @@ def _render_missing_credits(request, page_number, params, posted=None):
                     "composer": composer,
                     "year": year,
                     "credit_id": credit_id,
+                    "is_cover": is_cover,
                     "google_q": f"{song.title} {song.credit.name} 作詞 作曲 リリース日",
                 }
             )
