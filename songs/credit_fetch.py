@@ -438,6 +438,69 @@ def mb_lookup(artist: str, title: str) -> dict:
 
 # ----------------------------------------------------------- iTunes Search API
 ITUNES_API = "https://itunes.apple.com/search"
+
+# 編集盤 (ベスト / ライブ / 企画盤 / 再録) の判定パターン。
+#
+# iTunes の releaseDate は「その曲が収録されているアルバムの発売日」であって
+# 曲の初出ではない。原盤が iTunes に無い曲では、残る候補がベスト盤やライブ盤
+# だけになり、その発売日が年として入ってしまう。
+# 例: クイーン「ボヘミアン・ラプソディ」(1975) が "Live Around the World" の
+#     2020年、松任谷由実「中央フリーウェイ」(1976) が50周年記念ベストの2023年。
+#
+# ASCII 語は \b で囲む。囲まないと Alive / Believe の LIVE まで拾ってしまう。
+_COMPILATION_PAT = re.compile(
+    r"(ベスト|全曲集|大全集|決定版|コレクション|セレクション|オムニバス|"
+    r"コンプリート|リマスター|ライヴ|ライブ|トリビュート|カバー|周年|"
+    r"\bBEST\b|\bGREATEST\b|\bHITS\b|\bCOLLECTION\b|\bSELECTION\b|"
+    r"\bCOMPLETE\b|\bANNIVERSARY\b|\bLIVE\b|\bREMASTER(?:ED)?\b|"
+    r"\bTRIBUTE\b|\bCOVERS?\b|\bSINGLES\b|\bANTHOLOGY\b|\bESSENTIAL\b)",
+    re.I,
+)
+
+# 曲名側に付く「この音源は原盤ではない」印。こちらはアルバム名と曲名が
+# 同じでも無効化しない (ライブ盤は表題曲と同名のことがあるため)。
+_TRACK_VARIANT_PAT = re.compile(
+    r"(ライヴ|ライブ|リマスター|再録|リレコーディング|"
+    r"\bLIVE\b|\bREMASTER(?:ED)?\b|\bRE-?RECORD(?:ED|ING)?\b)", re.I)
+
+# コンピレーションの収録アーティスト表記
+_VARIOUS_ARTISTS = ("various artists", "ヴァリアス・アーティスト", "オムニバス")
+
+
+def _itunes_is_compilation(it: dict) -> bool:
+    """この iTunes 候補が編集盤 (＝発売日を曲の年として信用できない) か。"""
+    if (it.get("collectionArtistName") or "").strip().lower() in _VARIOUS_ARTISTS:
+        return True
+
+    track = (it.get("trackName") or "").strip()
+    # 曲名側の "(Live)" "- 2022 Remaster" などは無条件で編集盤扱い。
+    # ここで _COMPILATION_PAT を使うと「Best Friend」のような曲名まで
+    # 拾ってしまうので、音源の種類を示す語だけに絞る。
+    if track and _TRACK_VARIANT_PAT.search(track):
+        return True
+
+    col = (it.get("collectionName") or "").strip()
+    if not col:
+        return False
+
+    # アルバム名が曲名そのもの (シングル / 表題曲) なら編集盤ではない。
+    # キロロ「Best Friend」のように曲名自体がキーワードを含む場合に
+    # 誤って年を捨てるのを防ぐ。
+    col_base = re.sub(r"\s*-\s*(Single|EP)$", "", col, flags=re.I)
+    if track and norm(col_base) == norm(track):
+        return False
+
+    return bool(_COMPILATION_PAT.search(col))
+
+
+def _itunes_album_label(it: dict) -> str:
+    """診断用に「アルバム名 (発売日)」を作る。"""
+    if not it:
+        return ""
+    return f"{it.get('collectionName') or '(不明)'} ({str(it.get('releaseDate') or '')[:10]})"
+SLEEP_ITUNES = 3.0  # iTunes は ~20 req/min
+
+
 SLEEP_ITUNES = 3.0  # iTunes は ~20 req/min
 
 
@@ -507,11 +570,23 @@ def itunes_lookup(artist: str, title: str) -> dict:
     if not matched:
         return {"_meta": meta}
 
-    chosen = sorted(matched, key=lambda r: r.get("releaseDate") or "9999")[0]
+    matched.sort(key=lambda r: r.get("releaseDate") or "9999")
+    chosen = matched[0]
     out = {"_meta": meta}
-    year = extract_year(chosen.get("releaseDate"))
-    if year:
-        out["year"] = year
+
+    # year は編集盤以外の最古から採る。編集盤しか無ければ年を入れない
+    # (間違った年を入れるより空欄のままにする)。tools 側と同じ判断。
+    originals = [r for r in matched if not _itunes_is_compilation(r)]
+    if originals:
+        src = originals[0]
+        year = extract_year(src.get("releaseDate"))
+        if year:
+            out["year"] = year
+            meta["year_album"] = _itunes_album_label(src)
+    else:
+        meta["year_skipped"] = "編集盤のみ: " + _itunes_album_label(chosen)
+
+    # composer はアルバムに依存しないので従来どおり最古の候補から
     composer = (chosen.get("composerName") or "").strip()
     if composer:
         out["composer"] = composer
@@ -615,8 +690,10 @@ def _try_with_forms(lookup_fn, pairs):
     other_artists は連結)。
     note: both_hit は同一試行内で同じ候補が両方マッチしたら True なので、
     複数試行を OR で重ねても「ある試行で両方そろった」を保つ。"""
+    # year_album / year_skipped も引き継ぐ。ここで作り直すと年の出どころが
+    # 呼び出し元に届かなくなる (tools 側と同じ修正)。
     aggregated = {"title_hit": False, "artist_hit": False, "both_hit": False,
-                  "other_artists": []}
+                  "other_artists": [], "year_album": "", "year_skipped": ""}
     last_error = None
     last_partial = None
     for a, t in pairs:
@@ -626,6 +703,9 @@ def _try_with_forms(lookup_fn, pairs):
         aggregated["artist_hit"] = aggregated["artist_hit"] or m.get("artist_hit", False)
         aggregated["both_hit"] = aggregated["both_hit"] or m.get("both_hit", False)
         aggregated["other_artists"].extend(m.get("other_artists", []) or [])
+        for k in ("year_album", "year_skipped"):
+            if m.get(k) and not aggregated[k]:
+                aggregated[k] = m[k]
         if "_error" in r:
             last_error = r["_error"]
         if r.get("_partial"):
