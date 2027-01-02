@@ -41,7 +41,7 @@ from .views import (
     song_merge_view,
     creator_rename_view,
 )
-from . import views_dump, views_tieup
+from . import views_csv_import, views_dump, views_tieup
 
 urlpatterns = [
     path("ranking/", ranking_view, name="ranking"),
@@ -91,6 +91,8 @@ urlpatterns = [
     path("year-matrix/", creator_matrix_view, {"creator_type": "year"}, name="year_matrix"),
     path("creator-songs/", creator_song_list_view, name="creator_songs"),
     path("songs/bulk_add/", bulk_add_view, name="bulk_add_songs"),
+    path("songs/csv_import/preview/", views_csv_import.csv_import_preview_view, name="csv_import_preview"),
+    path("songs/csv_import/save/", views_csv_import.csv_import_save_view, name="csv_import_save"),
     path("manage/missing-credits/", missing_credits_view, name="missing_credits"),
     path("manage/missing-credits/import/", missing_credits_import_view, name="missing_credits_import"),
     path("manage/missing-credits/fetch/", missing_credits_fetch_view, name="missing_credits_fetch"),

@@ -7,8 +7,9 @@
     <div class="top-bar">
       <label><input type="radio" name="mode" value="single" {% if mode == 'single' %}checked{% endif %}> 単一歌手</label>
       <label style="margin-left:10px"><input type="radio" name="mode" value="multi" {% if mode == 'multi' %}checked{% endif %}> 複数歌手</label>
+      <label style="margin-left:10px"><input type="radio" name="mode" value="csv" {% if mode == 'csv' %}checked{% endif %}> CSVインポート</label>
     </div>
-    <div class="table-area">
+    <div class="table-area" id="manual-area" {% if mode == 'csv' %}style="display:none"{% endif %}>
       {% if error %}<p style="color:red">{{ error }}</p>{% endif %}
       {% if done %}<p style="color:green">複数歌手の登録が完了しました。</p>{% endif %}
       <!-- ===== 単一歌手モード ===== -->
@@ -136,8 +137,33 @@
         {% endfor %}
       </datalist>
     </div>
-    <div style="margin-top:10px"><button type="submit">登録</button></div>
+    <div id="manual-submit" style="margin-top:10px;{% if mode == 'csv' %} display:none{% endif %}"><button type="submit">登録</button></div>
   </form>
+
+  <!-- ===== CSVインポート ===== 手入力用フォームの中に入れ子にできないので外に置く -->
+  <div class="table-area" id="csv-section" {% if mode != 'csv' %}style="display:none"{% endif %}>
+    <form id="csv-form" action="{% url 'csv_import_preview' %}" data-save-url="{% url 'csv_import_save' %}">
+      {% csrf_token %}
+      <input type="file" name="csv_file" accept=".csv,text/csv" required>
+      <button type="submit">取り込む</button>
+      <div><small>列：Artist, region, Song, lyricist, composer, year, is_cover（1行目は見出し・順不同。Artist と Song は必須）。取り込んだだけでは登録されません。</small></div>
+    </form>
+    <p id="csv-error" style="color:red"></p>
+    <p id="csv-done" style="color:green"></p>
+    <div id="csv-result-area"></div>
+  </div>
+  <style>
+    .csv-actions { display: flex; gap: 8px; align-items: center; margin: 10px 0 4px; }
+    .csv-scroll { overflow-x: auto; }
+    .csv-table { max-width: none; }
+    .csv-table input[type="text"] { width: 11rem; }
+    .csv-table input, .csv-table select { font-size: 1rem; }
+    .csv-table .csv-kept { font-style: italic; color: #666; }
+    .csv-table .csv-new { color: green; }
+    .csv-table .csv-overwrite { background-color: #fff3a0; }
+    .csv-table .csv-invalid td { color: #999; }
+    .csv-table .csv-invalid .csv-result, .csv-table .csv-failed .csv-result { color: red; }
+  </style>
 {% endblock %}
 
 {% block extra_js %}
@@ -159,6 +185,12 @@ document.addEventListener("DOMContentLoaded", function () {
   }
 
   function toggleModeUI(mode) {
+    const isCsv = mode === "csv";
+    document.getElementById("manual-area").style.display = isCsv ? "none" : "";
+    document.getElementById("manual-submit").style.display = isCsv ? "none" : "";
+    document.getElementById("csv-section").style.display = isCsv ? "" : "none";
+    if (isCsv) return;
+
     if (mode === "single") {
       singleSection.style.display = "";
       multiSection.style.display  = "none";
@@ -431,5 +463,180 @@ document.addEventListener("DOMContentLoaded", function () {
   });
   // ===== 重複チェックここまで =====
 });
+</script>
+<script>
+// ===== CSVインポート =====
+(function () {
+  const SAVE_CHUNK = 50;  // 1回に送る行数（件数が多いときのタイムアウト対策）
+
+  const form = document.getElementById("csv-form");
+  const errorBox = document.getElementById("csv-error");
+  const doneBox = document.getElementById("csv-done");
+  const area = document.getElementById("csv-result-area");
+  const csrfToken = form.querySelector("input[name=csrfmiddlewaretoken]").value;
+  let saving = false;
+
+  const rows = () => [...area.querySelectorAll(".csv-row")];
+  const checkOf = (tr) => tr.querySelector(".csv-check");
+  const fieldOf = (tr, name) => tr.querySelector(`[data-field="${name}"]`);
+  const checkedRows = () => rows().filter((tr) => checkOf(tr).checked);
+
+  function refreshCount() {
+    const btn = document.getElementById("csv-save");
+    if (!btn) return;
+    const selectable = rows().filter((tr) => !checkOf(tr).disabled);
+    const n = checkedRows().length;
+    btn.textContent = `登録（${n}件）`;
+    btn.disabled = saving || n === 0;
+    const all = document.getElementById("csv-check-all");
+    all.checked = n > 0 && n === selectable.length;
+    all.indeterminate = n > 0 && n < selectable.length;
+  }
+
+  // 上書きで変わる「現在の値」に色を付ける
+  function refreshOverwrite(tr) {
+    tr.querySelectorAll("[data-current]").forEach((td) => {
+      const value = fieldOf(tr, td.dataset.current).value.trim();
+      td.classList.toggle("csv-overwrite", td.dataset.value !== "" && td.dataset.value !== value);
+    });
+  }
+
+  // エラー時は理由を投げる（ログイン切れだとログイン画面のHTMLが返る）
+  async function post(url, options) {
+    let res;
+    try {
+      res = await fetch(url, { method: "POST", ...options });
+    } catch (err) {
+      throw new Error("通信エラー");
+    }
+    if (res.redirected) throw new Error("ログインし直してください");
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || `エラーが発生しました（${res.status}）`);
+    }
+    return res;
+  }
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (saving) return;
+    const btn = form.querySelector("button");
+    btn.disabled = true;
+    btn.textContent = "読み込み中…";
+    errorBox.textContent = "";
+    doneBox.textContent = "";
+    area.textContent = "";
+    try {
+      const res = await post(form.action, { body: new FormData(form) });
+      area.innerHTML = await res.text();
+      rows().forEach(refreshOverwrite);
+      refreshCount();
+    } catch (err) {
+      errorBox.textContent = err.message;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "取り込む";
+    }
+  });
+
+  area.addEventListener("input", (e) => {
+    const tr = e.target.closest(".csv-row");
+    if (!tr || !e.target.dataset.field) return;
+    e.target.classList.remove("csv-kept");
+    refreshOverwrite(tr);
+  });
+
+  area.addEventListener("change", (e) => {
+    if (e.target.id === "csv-check-all") {
+      rows().forEach((tr) => {
+        if (!checkOf(tr).disabled) checkOf(tr).checked = e.target.checked;
+      });
+    } else if (e.target.dataset.field === "region_id") {
+      // 同じ未登録歌手の、地域が未選択の行にも入れる
+      const artist = e.target.closest(".csv-row").dataset.artist;
+      rows().forEach((tr) => {
+        const select = fieldOf(tr, "region_id");
+        if (select && !select.disabled && !select.value && tr.dataset.artist === artist) {
+          select.value = e.target.value;
+        }
+      });
+    }
+    refreshCount();
+  });
+
+  function rowData(tr) {
+    const data = {
+      artist: tr.dataset.artist,
+      title: tr.dataset.title,
+      artist_id: tr.dataset.artistId,
+      song_id: tr.dataset.songId,
+    };
+    tr.querySelectorAll("[data-field]").forEach((el) => { data[el.dataset.field] = el.value; });
+    return data;
+  }
+
+  area.addEventListener("click", async (e) => {
+    if (e.target.id !== "csv-save" || saving) return;
+    const targets = checkedRows();
+    for (const tr of targets) {
+      const invalid = [...tr.querySelectorAll("[data-field]")].find((el) => !el.checkValidity());
+      if (invalid) {
+        invalid.reportValidity();
+        return;
+      }
+    }
+
+    saving = true;
+    errorBox.textContent = "";
+    doneBox.textContent = "";
+    const importBtn = form.querySelector("button");
+    importBtn.disabled = true;
+    // 送信中に編集した値が保存されたように見えないよう、対象の行を止めておく
+    const batch = targets.map((tr) => ({ tr, data: rowData(tr) }));
+    const lock = (tr, on) => tr.querySelectorAll("input, select").forEach((el) => { el.disabled = on; });
+    targets.forEach((tr) => lock(tr, true));
+    refreshCount();
+
+    const summary = document.getElementById("csv-summary");
+    const count = { created: 0, updated: 0, error: 0 };
+    let sent = 0;
+    try {
+      while (sent < batch.length) {
+        summary.textContent = `登録中… ${sent} / ${batch.length}`;
+        const chunk = batch.slice(sent, sent + SAVE_CHUNK);
+        const res = await post(form.dataset.saveUrl, {
+          headers: { "X-CSRFToken": csrfToken, "Content-Type": "application/json" },
+          body: JSON.stringify({ rows: chunk.map((b) => b.data) }),
+        });
+        const { results } = await res.json();
+        chunk.forEach(({ tr }, i) => {
+          const { status, message } = results[i];
+          count[status] += 1;
+          if (status === "error") {
+            lock(tr, false);
+            tr.classList.add("csv-failed");
+            tr.querySelector(".csv-result").textContent = message;
+          } else {
+            tr.remove();  // 登録できた行は一覧から消す（失敗した行だけ直して再登録できる）
+          }
+        });
+        sent += chunk.length;
+      }
+      if (count.error === 0) {  // すべて登録できたら一覧を片付ける
+        area.textContent = "";
+        form.reset();
+      }
+    } catch (err) {
+      errorBox.textContent = `${err.message}（${batch.length - sent}件は登録を確認できていません。CSVを取り込み直して確認してください）`;
+      batch.slice(sent).forEach(({ tr }) => lock(tr, false));
+    } finally {
+      saving = false;
+      importBtn.disabled = false;
+      summary.textContent = `残り${rows().length}行`;
+      doneBox.textContent = `新規登録 ${count.created}件 / 更新 ${count.updated}件 / 失敗 ${count.error}件`;
+      refreshCount();
+    }
+  });
+})();
 </script>
 {% endblock %}

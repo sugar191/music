@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import CommandError, call_command
 from django.db import connection
 from django.test import TestCase
@@ -977,3 +978,144 @@ class TieupTestCase(TestCase):
         ):
             res = self.client.get(reverse(f"admin:{name}", args=args))
             self.assertEqual(res.status_code, 200, name)
+
+
+class CsvImportTestCase(TestCase):
+    """曲追加画面のCSVインポート。"""
+
+    def setUp(self):
+        self.client.force_login(User.objects.create_user("tester", password="x"))
+        self.jp = MusicRegion.objects.create(code="JP", name="邦楽")
+        self.en = MusicRegion.objects.create(code="EN", name="洋楽")
+        self.artist = Artist.objects.create(name="サザン", region=self.jp)
+        self.credit = self.artist.resolve_credit("桑田佳祐")
+        self.full = self.make_song("完成", lyricist="作詞A", composer="作曲A", year=1980)
+        self.partial = self.make_song("途中", lyricist="作詞B", is_cover=True)
+
+    def make_song(self, title, **values):
+        return Song.objects.create(
+            title=title,
+            artist=self.artist,
+            credit=self.artist.ensure_primary_credit(),
+            **values,
+        )
+
+    def preview(self, text, encoding="utf-8"):
+        res = self.client.post(
+            reverse("csv_import_preview"),
+            {"csv_file": SimpleUploadedFile("a.csv", text.encode(encoding))},
+        )
+        self.assertEqual(res.status_code, 200, res.content.decode())
+        return res.context["rows"]
+
+    def save(self, **row):
+        res = self.client.post(
+            reverse("csv_import_save"), {"rows": [row]}, content_type="application/json"
+        )
+        self.assertEqual(res.status_code, 200)
+        return res.json()["results"][0]
+
+    def test_page_has_csv_mode(self):
+        res = self.client.get(reverse("bulk_add_songs"), {"mode": "csv"})
+        self.assertContains(res, 'value="csv" checked')
+
+    def test_preview_matches_registered(self):
+        rows = self.preview(
+            "year,Song,Artist,region,is_cover\n"  # 順不同・一部の列だけ
+            "1999,完成,サザン,,\n"
+            "2001,途中,サザン,JP,0\n"
+            "2002,新曲,サザン,洋楽,1\n"
+            "2003,曲,新人,洋楽,\n",
+            encoding="cp932",
+        )
+        self.assertEqual([r["checked"] for r in rows], [False, True, True, True])
+        self.assertEqual(
+            [r["song"] for r in rows], [self.full, self.partial, None, None]
+        )
+        # CSVにある値が優先。空欄は現在の値で埋める
+        self.assertEqual(
+            rows[0]["values"],
+            # is_cover は未判定（NULL）のまま
+            {"lyricist": "作詞A", "composer": "作曲A", "year": "1999", "is_cover": ""},
+        )
+        self.assertEqual(rows[1]["values"]["lyricist"], "作詞B")
+        self.assertEqual(rows[1]["values"]["is_cover"], "0")
+        self.assertEqual(rows[1]["current"]["is_cover"], "1")
+        self.assertEqual(rows[2]["artist"], self.artist)
+        self.assertIn("登録済みの地域", rows[2]["notes"][0])
+        self.assertIsNone(rows[3]["artist"])
+        self.assertEqual(rows[3]["region"], self.en)
+        self.assertEqual(rows[3]["values"]["is_cover"], "0")
+
+    def test_preview_name_variants(self):
+        self.make_song("さくら ABC")
+        rows = self.preview("Artist,Song\n桑田佳祐,サクラ　ａｂｃ\n")
+        self.assertEqual(rows[0]["artist"], self.artist)
+        self.assertEqual(rows[0]["song"].title, "さくら ABC")
+
+    def test_preview_problem_rows(self):
+        Artist.objects.create(name="同名", region=self.jp)
+        Artist.objects.create(name="同名", region=self.en)
+        rows = self.preview(
+            "Artist,Song,region,year,is_cover\n"
+            ",曲,,,\n"
+            "同名,曲,,,\n"
+            "同名,曲,EN,,\n"
+            "新人,曲,火星,昔,たぶん\n"
+            "新人,曲,,,\n"
+            ",,,,\n"
+        )
+        self.assertEqual(len(rows), 5)
+        self.assertEqual([bool(r["error"]) for r in rows], [True, True, False, False, False])
+        self.assertEqual(rows[2]["artist"].region, self.en)
+        self.assertEqual(len(rows[3]["notes"]), 3)
+        self.assertEqual(rows[4]["notes"], ["5行目と同じ曲です"])
+        self.assertEqual([r["checked"] for r in rows], [False, False, True, True, False])
+
+    def test_preview_rejects_bad_file(self):
+        url = reverse("csv_import_preview")
+        for body in (b"", b"Artist,lyricist\na,b\n", b"Artist,Song\n"):
+            res = self.client.post(url, {"csv_file": SimpleUploadedFile("a.csv", body)})
+            self.assertEqual(res.status_code, 400, body)
+            self.assertTrue(res.json()["error"])
+
+    def test_save_creates_and_updates(self):
+        new = {"artist": "新人", "title": "曲", "region_id": self.en.pk, "is_cover": "1"}
+        self.assertEqual(self.save(**new, year="2000")["status"], "created")
+        song = Song.objects.get(title="曲")
+        self.assertEqual(
+            (song.artist.region, song.credit.name, song.is_cover, song.year, song.lyricist),
+            (self.en, "新人", True, 2000, None),
+        )
+        # 同じ曲をもう一度「新規」で送っても上書きしない
+        self.assertEqual(self.save(**new, year="2020")["status"], "error")
+        song.refresh_from_db()
+        self.assertEqual(song.year, 2000)
+
+        # 登録済みの曲は、空欄も含めて画面の値で上書きする
+        result = self.save(
+            artist="サザン", title="完成", artist_id=self.artist.pk, song_id=self.full.pk,
+            lyricist="", composer="作曲Z", year="1981", is_cover="0",
+        )
+        self.assertEqual(result["status"], "updated")
+        self.full.refresh_from_db()
+        self.assertEqual(
+            (self.full.lyricist, self.full.composer, self.full.year, self.full.is_cover),
+            (None, "作曲Z", 1981, False),
+        )
+
+    def test_save_uses_credit_name(self):
+        self.save(artist="桑田佳祐", title="波乗り", artist_id=self.artist.pk, is_cover="0")
+        self.assertEqual(Song.objects.get(title="波乗り").credit, self.credit)
+
+    def test_save_rejects_invalid_row(self):
+        count = Song.objects.count()
+        for bad in (
+            {"artist": "新人", "title": "曲"},  # 地域なし
+            {"artist": "", "title": "曲", "region_id": self.jp.pk},
+            {"artist": "新人", "title": "曲", "region_id": self.jp.pk, "year": "昔"},
+            {"artist": "サザン", "title": "完成", "song_id": 999999},
+        ):
+            self.assertEqual(self.save(**bad)["status"], "error", bad)
+        self.assertEqual(Song.objects.count(), count)
+        self.assertFalse(Artist.objects.filter(name="新人").exists())

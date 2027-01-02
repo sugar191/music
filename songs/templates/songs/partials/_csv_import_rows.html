@@ -1,0 +1,84 @@
+{# CSVインポートの一覧。views_csv_import.csv_import_preview_view が返し、bulk_add.html が差し込む #}
+<div class="csv-actions">
+  <button type="button" id="csv-save">登録</button>
+  <span id="csv-summary">{{ rows|length }}行</span>
+</div>
+<div><small>斜体の値は、CSVが空欄のため登録済みの値を入れたものです。黄色は、登録すると上書きされて変わる現在の値です。</small></div>
+
+<div class="csv-scroll">
+<table class="csv-table">
+  <thead>
+    <tr>
+      <th rowspan="2">登録<br><input type="checkbox" id="csv-check-all" title="すべて選択／解除"></th>
+      <th rowspan="2">行</th>
+      <th colspan="7">CSVの内容</th>
+      <th colspan="2">登録状況</th>
+      <th colspan="4">現在の登録内容</th>
+      <th rowspan="2">結果・注意</th>
+    </tr>
+    <tr>
+      <th>Artist</th><th>region</th><th>Song</th><th>lyricist</th><th>composer</th><th>year</th><th>is_cover</th>
+      <th>Artist</th><th>Song</th>
+      <th>lyricist</th><th>composer</th><th>year</th><th>is_cover</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for r in rows %}
+      <tr class="csv-row{% if r.error %} csv-invalid{% endif %}"
+          data-artist="{{ r.artist_name }}" data-title="{{ r.title }}"
+          data-artist-id="{{ r.artist.pk|default:'' }}" data-song-id="{{ r.song.pk|default:'' }}">
+        <td><input type="checkbox" class="csv-check" {% if r.checked %}checked{% endif %} {% if r.error %}disabled{% endif %}></td>
+        <td>{{ r.line }}</td>
+        <td>{{ r.artist_name }}</td>
+        <td>
+          {% if r.artist %}
+            {{ r.artist.region.name|default:"地域なし" }}
+          {% else %}
+            <select data-field="region_id" required {% if r.error %}disabled{% endif %}>
+              <option value="">-- 地域 --</option>
+              {% for region in regions %}
+                <option value="{{ region.pk }}" {% if r.region.pk == region.pk %}selected{% endif %}>{{ region.name }}</option>
+              {% endfor %}
+            </select>
+          {% endif %}
+        </td>
+        <td>{{ r.title }}</td>
+        <td><input type="text" data-field="lyricist" value="{{ r.values.lyricist }}" maxlength="{{ creator_max }}" list="lyricist-suggestions" {% if r.kept.lyricist %}class="csv-kept"{% endif %} {% if r.error %}disabled{% endif %}></td>
+        <td><input type="text" data-field="composer" value="{{ r.values.composer }}" maxlength="{{ creator_max }}" list="composer-suggestions" {% if r.kept.composer %}class="csv-kept"{% endif %} {% if r.error %}disabled{% endif %}></td>
+        <td><input type="number" data-field="year" value="{{ r.values.year }}" min="{{ year_min }}" max="{{ year_max }}" class="year-input{% if r.kept.year %} csv-kept{% endif %}" {% if r.error %}disabled{% endif %}></td>
+        <td>
+          <select data-field="is_cover" {% if r.kept.is_cover %}class="csv-kept"{% endif %} {% if r.error %}disabled{% endif %}>
+            <option value="0" {% if r.values.is_cover == "0" %}selected{% endif %}>-</option>
+            <option value="1" {% if r.values.is_cover == "1" %}selected{% endif %}>カバー</option>
+            <option value="" {% if r.values.is_cover == "" %}selected{% endif %}>未判定</option>
+          </select>
+        </td>
+        <td>
+          {% if r.artist %}
+            <a href="{% url 'artist_songs' r.artist.pk %}" target="_blank" rel="noopener">登録済み</a>
+            {% if r.artist.name != r.artist_name %}<br><small>{{ r.artist.name }}</small>{% endif %}
+          {% elif not r.error %}<span class="csv-new">未登録</span>{% endif %}
+        </td>
+        <td>
+          {% if r.song %}
+            登録済み
+            {% if r.song.title != r.title %}<br><small>{{ r.song.title }}</small>{% endif %}
+          {% elif not r.error %}<span class="csv-new">未登録</span>{% endif %}
+        </td>
+        {% if r.song %}
+          <td data-current="lyricist" data-value="{{ r.current.lyricist }}">{{ r.current.lyricist }}</td>
+          <td data-current="composer" data-value="{{ r.current.composer }}">{{ r.current.composer }}</td>
+          <td data-current="year" data-value="{{ r.current.year }}">{{ r.current.year }}</td>
+          <td data-current="is_cover" data-value="{{ r.current.is_cover }}">{% if r.current.is_cover == "1" %}カバー{% elif r.current.is_cover == "0" %}-{% else %}未判定{% endif %}</td>
+        {% else %}
+          <td></td><td></td><td></td><td></td>
+        {% endif %}
+        <td>
+          <div class="csv-result">{{ r.error }}</div>
+          {% for note in r.notes %}<div><small>{{ note }}</small></div>{% endfor %}
+        </td>
+      </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
