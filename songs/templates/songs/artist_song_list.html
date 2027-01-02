@@ -48,7 +48,7 @@
         <div class="pc-cell">
             <input type="text" id="bulk-lyricist-input" list="lyricist-suggestions" placeholder="作詞（一括）">
             <input type="text" id="bulk-composer-input" list="composer-suggestions" placeholder="作曲（一括）">
-            <input type="number" id="bulk-year-input" list="year-suggestions" placeholder="年（一括）">
+            <input type="number" id="bulk-year-input" class="year-input" list="year-suggestions" placeholder="年" title="年（一括）">
             <select id="bulk-credit-select" class="bulk-credit-select">
                 <option value="">名義（一括）</option>
                 {% for c in credits %}

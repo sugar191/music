@@ -153,6 +153,10 @@
     <div id="csv-result-area"></div>
   </div>
   <style>
+    /* 幅が足りないときに見出しや「削除」が縦書きのように折り返すのを防ぐ */
+    #manual-area th, #manual-area .remove-row { white-space: nowrap; }
+    /* 4桁の数字＋入力候補の▼が収まる幅 */
+    #manual-area input[name^="song_year_"] { width: 90px; }
     .csv-actions { display: flex; gap: 8px; align-items: center; margin: 10px 0 4px; }
     .csv-scroll { overflow-x: auto; }
     .csv-table { max-width: none; }
